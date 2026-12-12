@@ -492,14 +492,6 @@ class OnlineMixin:
         ttk.Label(online, text="Play on Lichess", font=(self.base_family, 11, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w"
         )
-        ttk.Label(
-            online,
-            text="The game runs on lichess.org. You need a token with the board:play scope.",
-            style="Muted.TLabel",
-            wraplength=330,
-            justify="left",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 6))
-
         self.online_token_var = tk.StringVar(value=self.saved_token)
         self.token_entry = tk.Entry(
             online,
@@ -519,22 +511,25 @@ class OnlineMixin:
             row=2, column=1, padx=(6, 0)
         )
 
-        ttk.Button(online, text="Connect", command=self.connect_online).grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(6, 0)
-        )
+        status_row = ttk.Frame(online)
+        status_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        status_row.columnconfigure(0, weight=1)
         self.online_status_var = tk.StringVar(
             value="Token saved. Press Connect." if self.saved_token else "Not connected."
         )
         ttk.Label(
-            online,
+            status_row,
             textvariable=self.online_status_var,
             style="Muted.TLabel",
-            wraplength=330,
+            wraplength=240,
             justify="left",
-        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Button(status_row, text="Connect", command=self.connect_online).grid(
+            row=0, column=1, sticky="e", padx=(6, 0)
+        )
 
         ttk.Label(online, text="Opponent").grid(
-            row=5, column=0, columnspan=2, sticky="w", pady=(8, 0)
+            row=5, column=0, columnspan=2, sticky="w", pady=(6, 0)
         )
         self.online_opponent_var = tk.StringVar(value="Lichess computer")
         self.online_opponent_combo = ttk.Combobox(
@@ -546,7 +541,7 @@ class OnlineMixin:
         self.online_opponent_combo.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(2, 0))
 
         clock_row = ttk.Frame(online)
-        clock_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        clock_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         clock_row.columnconfigure(0, weight=1)
         clock_row.columnconfigure(1, weight=1)
         self.online_level_var = tk.StringVar(value="3")
@@ -580,7 +575,7 @@ class OnlineMixin:
         self.online_resign_button.state(["disabled"])
 
         clock_display = ttk.Frame(online)
-        clock_display.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        clock_display.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         clock_display.columnconfigure(0, weight=1)
         clock_display.columnconfigure(1, weight=1)
         self.clock_white_label = ttk.Label(
@@ -602,11 +597,11 @@ class OnlineMixin:
             variable=self.research_var,
             command=self._on_research_change,
         )
-        self.research_check.grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.research_check.grid(row=10, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         self.research_warning = ttk.Label(
             online,
-            text="Warning: Lichess forbids engine help in a running game.",
+            text="Warning: Lichess forbids engine help.",
             style="Muted.TLabel",
             wraplength=330,
             justify="left",
@@ -614,7 +609,7 @@ class OnlineMixin:
         self.research_warning.grid(row=11, column=0, columnspan=2, sticky="w")
 
         ttk.Separator(online, orient="horizontal").grid(
-            row=12, column=0, columnspan=2, sticky="ew", pady=(6, 4)
+            row=12, column=0, columnspan=2, sticky="ew", pady=(4, 3)
         )
 
         ttk.Label(online, text="Chess.com", font=(self.base_family, 11, "bold")).grid(
