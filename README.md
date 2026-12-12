@@ -14,7 +14,14 @@ engines are inside, so it works on a new machine without extra steps.
 - Click a piece and then its target square. Drag and drop also works.
 - Legal moves are marked. The last move is highlighted. A check shows in red.
 - Promotion window, undo, flip board, and a move list with standard notation (SAN).
+- Pieces glide to their new square, and the evaluation bar moves smoothly.
+- The engine bar shows the depth, the number of nodes, the score and the best line.
+- Game review: the engine checks every move and gives White and Black an accuracy score.
+  Weak moves are marked in the move list. Click a move to see that position again.
+- Arrow keys step through the game, Esc returns to the live position.
 - Save the game as PGN, or copy the FEN of the position.
+
+Shortcuts: Ctrl+N new game, Ctrl+Z undo, Ctrl+F flip board, Ctrl+R review.
 
 ## Download and run
 
@@ -115,12 +122,14 @@ python3 run.py --version
 an artifact. To publish a release, push a tag:
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 The workflow then builds the file and attaches it to the GitHub release. The test step
-runs the AppImage with `--check-engines` and opens the window under Xvfb.
+runs the AppImage with `--check-engines`, opens the window under Xvfb, plays a short game
+and reviews it (`packaging/ui_check.py`). It also keeps a picture of the window in the
+artifact.
 
 The build runs on `ubuntu-22.04`, so the AppImage uses an older glibc and runs on more
 distributions.
@@ -132,7 +141,9 @@ distributions.
 
 ```
 simple_chess/
-  gui.py             board drawing, mouse input, window controls
+  board.py           board drawing, piece animation, evaluation bar
+  gui.py             window, game flow and game review
+  theme.py           colours and the ttk style
   engine_service.py  runs one engine in a worker thread
   engines.py         finds the engine files
   mini_engine.py     the built-in UCI engine
@@ -143,6 +154,7 @@ packaging/
   build_appimage.sh  build script
   docker-run.sh      starts the game in the container
   make_icon.py       redraws the icon (needs pillow)
+  ui_check.py        plays a short game and reviews it (needs a screen)
   simple-chess.*     desktop entry and icon
 .github/workflows/build-appimage.yml
 .github/workflows/docker-image.yml

@@ -23,7 +23,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             python3 python3-venv python3-pip python3-tk libpython3.10 \
-            xvfb xauth desktop-file-utils file fonts-dejavu-core
+            xvfb xauth desktop-file-utils file fonts-dejavu-core imagemagick
 
       - name: Install Python packages
         run: |
@@ -51,11 +51,29 @@ jobs:
           ./dist/SimpleChess-*.AppImage --check-engines
           timeout 60 xvfb-run -a ./dist/SimpleChess-*.AppImage --smoke-test
 
+      - name: Test the board, the animation and the review
+        run: |
+          set -eux
+          timeout 300 xvfb-run -a .venv/bin/python packaging/ui_check.py
+
+      - name: Take a picture of the window
+        run: |
+          set -eux
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          xvfb-run -a --server-args="-screen 0 1280x900x24" bash -c '
+            ./dist/SimpleChess-*.AppImage &
+            sleep 10
+            import -window root dist/gui.png
+            pkill -f SimpleChess || true
+          '
+
       - name: Keep the AppImage as an artifact
         uses: actions/upload-artifact@v4
         with:
           name: SimpleChess-${{ steps.version.outputs.version }}-x86_64
-          path: dist/*.AppImage
+          path: |
+            dist/*.AppImage
+            dist/gui.png
           if-no-files-found: error
 
       - name: Publish the release
