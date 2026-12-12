@@ -1,0 +1,32 @@
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  image:
+    name: Container (x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t simple-chess .
+
+      - name: Test the engines in the container
+        run: docker run --rm simple-chess --check-engines
+
+      - name: Test the window in the container
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth
+          Xvfb :99 -screen 0 1024x768x24 -ac >/tmp/xvfb.log 2>&1 &
+          sleep 2
+          docker run --rm -e DISPLAY=:99 -v /tmp/.X11-unix:/tmp/.X11-unix \
+            simple-chess --smoke-test
