@@ -1,0 +1,7 @@
+# Runtime
+chess>=2.0,<3
+
+# Build only (PyInstaller turns the program into the AppImage)
+pyinstaller>=6.10,<7
+# Build only (packaging/make_icon.py draws the icon)
+pillow>=10,<12

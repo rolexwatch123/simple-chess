@@ -1,0 +1,10 @@
+build/
+dist/
+# drawn by packaging/make_icon.py during the build
+packaging/simple-chess.png
+simple_chess/assets/simple-chess.png
+__pycache__/
+*.py[cod]
+.venv/
+*.spec
+.pytest_cache/
