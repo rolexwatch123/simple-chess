@@ -20,12 +20,39 @@ engines are inside, so it works on a new machine without extra steps.
 - Best move explainer, under the cheat: it says in words why the move is good. It is
   optional and only works while the cheat is on, so you can keep the cheat on and the
   explainer off.
+- Play real games on Lichess from the window: against the Lichess computer, or against
+  any player. Add your own Lichess token once.
+- Chess.com has no public API for play. Its API only reads public data, so the window
+  links to Chess.com and does not play a game there.
 - Game review: the engine checks every move and gives White and Black an accuracy score.
   Weak moves are marked in the move list. Click a move to see that position again.
 - Arrow keys step through the game, Esc returns to the live position.
 - Save the game as PGN, or copy the FEN of the position.
 
 Shortcuts: Ctrl+N new game, Ctrl+Z undo, Ctrl+F flip board, Ctrl+R review.
+
+## Play online on Lichess
+
+The window can play real games on [Lichess](https://lichess.org). The game runs on
+lichess.org, so the opponent can be the Lichess computer or any player.
+
+1. Open the **Online** tab.
+2. Press **Get a token**. Lichess opens a page that makes a token with the `board:play`
+   scope.
+3. Paste the token into the window and press **Connect**.
+4. Choose the opponent, the level and the clock, then press **Start game**.
+
+The program keeps the token in `~/.config/simple-chess/lichess_token`. Only your user
+account can read that file. With **Any player**, the program opens the challenge page in
+your browser, and the game starts when a player joins.
+
+Lichess forbids engine help in online games. The engine and the cheat are off while an
+online game runs. Press **Resign** to end the game, then **New game** to play on this
+computer again.
+
+Chess.com does not offer a public API to play games. Its API only reads public data, so
+the window cannot send moves to Chess.com. The **Online** tab has a button that opens
+Chess.com in your browser.
 
 ## Download and run
 
@@ -126,14 +153,16 @@ python3 run.py --version
 an artifact. To publish a release, push a tag:
 
 ```bash
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 The workflow then builds the file and attaches it to the GitHub release. The test step
-runs the AppImage with `--check-engines`, opens the window under Xvfb, plays a short game,
-turns on the cheat and the explainer, and reviews the game (`packaging/ui_check.py`). It
-also keeps a picture of the window in the artifact.
+runs the AppImage with `--check-engines`, checks the Lichess client against a small fake
+server (`packaging/online_check.py`), opens the window under Xvfb, plays a short game,
+turns on the cheat and the explainer, reviews the game, and plays one online game against
+the fake server (`packaging/ui_check.py`). It also keeps a picture of the window in the
+artifact.
 
 The build runs on `ubuntu-22.04`, so the AppImage uses an older glibc and runs on more
 distributions.
@@ -151,6 +180,7 @@ simple_chess/
   engine_service.py  runs one engine in a worker thread
   engines.py         finds the engine files
   explain.py         says why a move is good
+  lichess.py         plays games on Lichess through its Board API
   mini_engine.py     the built-in UCI engine
   main.py            command line entry point
   paths.py           file locations
@@ -159,7 +189,9 @@ packaging/
   build_appimage.sh  build script
   docker-run.sh      starts the game in the container
   make_icon.py       redraws the icon (needs pillow)
-  ui_check.py        plays a short game and reviews it (needs a screen)
+  fake_lichess.py    small Lichess server for the tests
+  online_check.py    tests the Lichess client against the fake server
+  ui_check.py        plays a short game, plays online and reviews it (needs a screen)
   simple-chess.*     desktop entry and icon
 .github/workflows/build-appimage.yml
 .github/workflows/docker-image.yml
