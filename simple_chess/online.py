@@ -1,0 +1,501 @@
+"""The Online tab: play real games on Lichess.
+
+The game runs on lichess.org, so the program only draws the board and moves the
+pieces.  Chess.com has no public API for play, so that part only opens the site.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+import tkinter as tk
+import webbrowser
+from tkinter import messagebox, ttk
+
+import chess
+
+from . import lichess
+from .lichess import LichessClient, LichessError
+from .theme import ACCENT, EDGE, FIELD_BG, TEXT
+
+
+class OnlineMixin:
+    """The online part of :class:`simple_chess.gui.ChessApp`."""
+
+    def _init_online(self) -> None:
+        """Start with no account, and read the token that was saved."""
+        self.lichess_base = lichess.BASE
+        self.lichess: LichessClient | None = None
+        self.saved_token = lichess.load_token()
+        self.online_user = ""
+        self.online_uid = ""
+        self.online_game: dict | None = None
+        self.online_queue: "queue.Queue[tuple]" = queue.Queue()
+        self.online_stop = threading.Event()
+        self.online_stream = None
+        self.online_event_stream = None
+
+    # -- online play on Lichess -----------------------------------------
+    def _online_running(self) -> bool:
+        return bool(self.online_game and self.online_game.get("running"))
+
+    def open_token_page(self) -> None:
+        webbrowser.open(lichess.TOKEN_PAGE)
+
+    def open_chesscom(self) -> None:
+        webbrowser.open("https://www.chess.com/play/online")
+
+    def connect_online(self) -> None:
+        """Check the token with Lichess and keep it."""
+        token = self.online_token_var.get().strip()
+        if not token:
+            self.online_status_var.set("Paste a Lichess token first.")
+            return
+        client = LichessClient(token, base=self.lichess_base)
+        self.lichess = client
+        self.online_user = ""
+        self.online_uid = ""
+        self.online_status_var.set("Checking the token...")
+
+        def work() -> None:
+            try:
+                account = client.account()
+            except LichessError as exc:
+                self.online_queue.put(("error", str(exc)))
+                return
+            self.online_queue.put(
+                ("account", account.get("username", ""), account.get("id", ""))
+            )
+
+        threading.Thread(target=work, daemon=True, name="lichess-account").start()
+
+    def start_online_game(self) -> None:
+        """Ask Lichess for a game against the computer, or for a challenge."""
+        if self._online_running():
+            return
+        if self.lichess is None or not self.online_user:
+            self.online_status_var.set("Connect your Lichess account first.")
+            return
+        minutes, increment = lichess.CLOCKS[0][1], lichess.CLOCKS[0][2]
+        for label, limit, inc in lichess.CLOCKS:
+            if label == self.online_clock_var.get():
+                minutes, increment = limit, inc
+                break
+        try:
+            level = int(self.online_level_var.get())
+        except ValueError:
+            level = 3
+        open_challenge = self.online_opponent_var.get().startswith("Any player")
+        client = self.lichess
+        self.online_stop = threading.Event()
+        self.online_start_button.state(["disabled"])
+        self.online_status_var.set("Asking Lichess for a game...")
+
+        def work() -> None:
+            try:
+                if open_challenge:
+                    info = client.start_open_challenge(minutes, increment)
+                    self.online_queue.put(("waiting", info.get("url", "")))
+                    stream = client.stream_events()
+                    self.online_event_stream = stream
+                    for event in stream:
+                        if self.online_stop.is_set():
+                            break
+                        if event.get("type") == "gameStart":
+                            game = event.get("game") or {}
+                            stream.close()
+                            self.online_queue.put(("game", game.get("id", info["id"])))
+                            return
+                    self.online_queue.put(("error", "The Lichess event stream stopped."))
+                else:
+                    info = client.start_ai_game(level, minutes, increment)
+                    self.online_queue.put(
+                        ("started", info.get("id", ""), info.get("player", "random"))
+                    )
+            except LichessError as exc:
+                self.online_queue.put(("error", str(exc)))
+            except OSError as exc:
+                self.online_queue.put(("error", f"Connection problem: {exc}"))
+
+        threading.Thread(target=work, daemon=True, name="lichess-start").start()
+
+    def _begin_online_game(self, game_id: str, color: str = "") -> None:
+        if not game_id:
+            self.online_status_var.set("Lichess did not send a game.")
+            self.online_start_button.state(["!disabled"])
+            return
+        self.online_stop = threading.Event()
+        self.online_game = None
+        self.engine_enabled = False
+        if self.cheat_var.get():
+            self.cheat_var.set(False)
+        self.new_game(force=True)
+        colour = chess.WHITE if color == "white" else chess.BLACK if color == "black" else None
+        self.online_game = {
+            "id": game_id,
+            "color": colour,
+            "running": True,
+            "opponent": "Lichess opponent",
+            "status": "started",
+            "moves": [],
+            "white_name": "",
+            "black_name": "",
+        }
+        if colour is not None:
+            self.human_color = colour
+            self.board_view.flipped = colour == chess.BLACK
+        self.explain_check.state(["disabled"])
+        self._set_online_controls(True)
+        self._refresh()
+        self.online_status_var.set("Game started. Waiting for the first move...")
+        client = self.lichess
+        stop = self.online_stop
+        queue_ = self.online_queue
+
+        def work() -> None:
+            try:
+                stream = client.stream_game(game_id)
+            except LichessError as exc:
+                queue_.put(("error", str(exc)))
+                return
+            self.online_stream = stream
+            try:
+                for event in stream:
+                    if stop.is_set():
+                        break
+                    queue_.put(("state", event))
+                    if (
+                        event.get("type") == "gameState"
+                        and event.get("status") in lichess.FINAL_STATUS
+                    ):
+                        break
+            finally:
+                stream.close()
+
+        threading.Thread(target=work, daemon=True, name="lichess-game").start()
+
+    def _set_online_controls(self, active: bool) -> None:
+        self.online_start_button.state(["disabled"] if active else ["!disabled"])
+        self.online_resign_button.state(["!disabled"] if active else ["disabled"])
+        if active:
+            self.explain_check.state(["disabled"])
+        elif self.cheat_var.get():
+            self.explain_check.state(["!disabled"])
+        else:
+            self.explain_check.state(["disabled"])
+
+    def resign_online_game(self) -> None:
+        game = self.online_game
+        if game is None or not game.get("running") or self.lichess is None:
+            return
+        if not messagebox.askyesno(
+            "Resign", "Resign this Lichess game?", parent=self.root
+        ):
+            return
+        client = self.lichess
+        game_id = game["id"]
+        self.online_resign_button.state(["disabled"])
+
+        def work() -> None:
+            try:
+                client.resign(game_id)
+            except LichessError as exc:
+                self.online_queue.put(("error", str(exc)))
+
+        threading.Thread(target=work, daemon=True, name="lichess-resign").start()
+
+    def _send_online_move(self, move: chess.Move) -> None:
+        client = self.lichess
+        game = self.online_game
+        if client is None or game is None:
+            return
+        game_id, uci = game["id"], move.uci()
+
+        def work() -> None:
+            try:
+                client.send_move(game_id, uci)
+            except LichessError as exc:
+                self.online_queue.put(("reject", f"Lichess refused the move: {exc}"))
+
+        threading.Thread(target=work, daemon=True, name="lichess-move").start()
+
+    def _poll_online(self) -> None:
+        try:
+            while True:
+                self._handle_online(self.online_queue.get_nowait())
+        except queue.Empty:
+            pass
+        self.root.after(120, self._poll_online)
+
+    def _handle_online(self, event: tuple) -> None:
+        kind = event[0]
+        if kind == "account":
+            _, name, uid = event
+            self.online_user, self.online_uid = name, uid
+            self.online_status_var.set(f"Connected as {name}.")
+            self.detail_var.set(f"Lichess account: {name}")
+            try:
+                lichess.save_token(self.online_token_var.get().strip())
+            except OSError:
+                self.detail_var.set(f"Lichess account: {name}. The token is not saved.")
+            return
+        if kind == "error":
+            self.online_status_var.set(event[1])
+            self.detail_var.set(event[1])
+            if not self._online_running():
+                self.online_start_button.state(["!disabled"])
+            return
+        if kind == "waiting":
+            self.online_status_var.set("Challenge open. Waiting for a player...")
+            if event[1]:
+                webbrowser.open(event[1])
+            return
+        if kind == "started":
+            self._begin_online_game(event[1], event[2])
+            return
+        if kind == "game":
+            self._begin_online_game(event[1])
+            return
+        if kind == "state":
+            self._apply_online_state(event[1])
+            return
+        if kind == "reject":
+            self._resync_online()
+            self.detail_var.set(event[1])
+
+    def _online_name(self, player: dict) -> str:
+        if player.get("name"):
+            return str(player["name"])
+        if player.get("aiLevel"):
+            return f"Lichess computer level {player['aiLevel']}"
+        return "Lichess player"
+
+    def _apply_online_state(self, event: dict) -> None:
+        game = self.online_game
+        if game is None:
+            return
+        if event.get("type") == "error":
+            self.online_status_var.set(event.get("message", "The stream stopped."))
+            return
+        if event.get("type") == "gameFull":
+            self._online_players(event)
+            state = event.get("state") or {}
+        elif event.get("type") == "gameState":
+            state = event
+        else:
+            return
+        moves = str(state.get("moves") or "").split()
+        game["moves"] = moves
+        self._online_sync(moves)
+        status = str(state.get("status") or "started")
+        game["status"] = status
+        if status in lichess.FINAL_STATUS:
+            game["running"] = False
+            game["result"] = self._online_result(status, state.get("winner"))
+            self.online_stop.set()
+            self._set_online_controls(False)
+            self._refresh()
+            self.online_status_var.set(game["result"])
+            self.detail_var.set("The game on Lichess is over. Press New game to play here.")
+            return
+        self._refresh()
+
+    def _online_players(self, event: dict) -> None:
+        game = self.online_game
+        if game is None:
+            return
+        white = event.get("white") or {}
+        black = event.get("black") or {}
+        game["white_name"] = self._online_name(white)
+        game["black_name"] = self._online_name(black)
+        if self.online_uid:
+            if white.get("id") == self.online_uid:
+                game["color"] = chess.WHITE
+            elif black.get("id") == self.online_uid:
+                game["color"] = chess.BLACK
+        colour = game.get("color")
+        if colour is not None:
+            self.human_color = colour
+            self.board_view.flipped = colour == chess.BLACK
+            game["opponent"] = game["black_name"] if colour == chess.WHITE else game["white_name"]
+        clock = event.get("clock") or {}
+        minutes = int(clock.get("initial", 0) or 0) // 60000
+        increment = int(clock.get("increment", 0) or 0) // 1000
+        speed = str(event.get("speed") or "Game").capitalize()
+        side = "White" if colour == chess.WHITE else "Black" if colour == chess.BLACK else "?"
+        self.online_status_var.set(
+            f"{speed} {minutes}+{increment}. You are {side}. "
+            f"Opponent: {game.get('opponent') or 'Lichess'}."
+        )
+
+    def _online_sync(self, moves: list[str]) -> None:
+        """Put the moves of the server on the board."""
+        current = len(self.board.move_stack)
+        if len(moves) == current:
+            return
+        board = chess.Board() if len(moves) < current else self.board.copy()
+        start = 0 if len(moves) < current else current
+        last: chess.Move | None = None
+        for uci in moves[start:]:
+            try:
+                move = board.parse_uci(uci)
+            except ValueError:
+                return
+            board.push(move)
+            last = move
+        self.board = board
+        self.last_move = last or (board.peek() if board.move_stack else None)
+        self.selected = None
+        self.targets = set()
+        self.view_ply = None
+        self._refresh(animate=last)
+
+    def _resync_online(self) -> None:
+        game = self.online_game
+        if game is None:
+            return
+        self._online_sync(list(game.get("moves") or []))
+
+    def _online_result(self, status: str, winner: str | None) -> str:
+        heads = {
+            "aborted": "The game was aborted.",
+            "mate": "Checkmate.",
+            "resign": "The game ended by resignation.",
+            "outoftime": "A player ran out of time.",
+            "timeout": "A player ran out of time.",
+            "stalemate": "Stalemate. The game is a draw.",
+            "draw": "The game is a draw.",
+            "cheat": "Lichess closed the game.",
+            "noStart": "Nobody started the game.",
+        }
+        head = heads.get(status, "The game is over.")
+        colour = self.online_game.get("color") if self.online_game else None
+        if winner in ("white", "black") and colour is not None:
+            won = (winner == "white") == (colour == chess.WHITE)
+            return head + (" You win." if won else " You lose.")
+        return head
+
+    def _build_online_tab(self, notebook: ttk.Notebook) -> None:
+        online = ttk.Frame(notebook, padding=10)
+        notebook.add(online, text="Online")
+        self.online_tab = online
+        online.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            online, text="Play on Lichess", font=(self.base_family, 11, "bold")
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            online,
+            text="The game runs on lichess.org. You need a Lichess token with the "
+            "board:play scope.",
+            style="Muted.TLabel",
+            wraplength=330,
+            justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(2, 6))
+
+        token_row = ttk.Frame(online)
+        token_row.grid(row=2, column=0, sticky="ew")
+        token_row.columnconfigure(0, weight=1)
+        self.online_token_var = tk.StringVar(value=self.saved_token)
+        self.token_entry = tk.Entry(
+            token_row,
+            textvariable=self.online_token_var,
+            show="\u2022",
+            bg=FIELD_BG,
+            fg=TEXT,
+            insertbackground=TEXT,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=EDGE,
+            highlightcolor=ACCENT,
+        )
+        self.token_entry.grid(row=0, column=0, sticky="ew", ipady=3)
+        ttk.Button(token_row, text="Get a token", command=self.open_token_page).grid(
+            row=0, column=1, padx=(6, 0)
+        )
+
+        connect_row = ttk.Frame(online)
+        connect_row.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        connect_row.columnconfigure(1, weight=1)
+        ttk.Button(connect_row, text="Connect", command=self.connect_online).grid(row=0, column=0)
+        self.online_status_var = tk.StringVar(
+            value="Token saved. Press Connect." if self.saved_token else "Not connected."
+        )
+        ttk.Label(
+            connect_row,
+            textvariable=self.online_status_var,
+            style="Muted.TLabel",
+            wraplength=230,
+            justify="left",
+        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
+
+        ttk.Label(online, text="Opponent").grid(row=4, column=0, sticky="w", pady=(10, 0))
+        self.online_opponent_var = tk.StringVar(value="Lichess computer")
+        self.online_opponent_combo = ttk.Combobox(
+            online,
+            textvariable=self.online_opponent_var,
+            values=["Lichess computer", "Any player (open challenge)"],
+            state="readonly",
+        )
+        self.online_opponent_combo.grid(row=5, column=0, sticky="ew", pady=(2, 0))
+
+        clock_row = ttk.Frame(online)
+        clock_row.grid(row=6, column=0, sticky="ew", pady=(8, 0))
+        clock_row.columnconfigure(0, weight=1)
+        clock_row.columnconfigure(1, weight=1)
+        self.online_level_var = tk.StringVar(value="3")
+        self.online_level_combo = ttk.Combobox(
+            clock_row,
+            textvariable=self.online_level_var,
+            values=lichess.AI_LEVELS,
+            state="readonly",
+            width=5,
+        )
+        self.online_level_combo.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.online_clock_var = tk.StringVar(value=lichess.CLOCKS[0][0])
+        ttk.Combobox(
+            clock_row,
+            textvariable=self.online_clock_var,
+            values=[clock[0] for clock in lichess.CLOCKS],
+            state="readonly",
+        ).grid(row=0, column=1, sticky="ew")
+
+        button_row = ttk.Frame(online)
+        button_row.grid(row=7, column=0, sticky="ew", pady=(10, 0))
+        button_row.columnconfigure(0, weight=1)
+        self.online_start_button = ttk.Button(
+            button_row, text="Start game", style="Accent.TButton", command=self.start_online_game
+        )
+        self.online_start_button.grid(row=0, column=0, sticky="ew")
+        self.online_resign_button = ttk.Button(
+            button_row, text="Resign", command=self.resign_online_game
+        )
+        self.online_resign_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        self.online_resign_button.state(["disabled"])
+
+        ttk.Separator(online, orient="horizontal").grid(
+            row=8, column=0, sticky="ew", pady=(14, 8)
+        )
+
+        ttk.Label(online, text="Chess.com", font=(self.base_family, 11, "bold")).grid(
+            row=9, column=0, sticky="w"
+        )
+        ttk.Label(
+            online,
+            text="Chess.com has no public API to play games. Its API only reads public "
+            "data, so this window cannot play a game there.",
+            style="Muted.TLabel",
+            wraplength=330,
+            justify="left",
+        ).grid(row=10, column=0, sticky="w", pady=(2, 6))
+        ttk.Button(
+            online, text="Open Chess.com in the browser", command=self.open_chesscom
+        ).grid(row=11, column=0, sticky="ew")
+        ttk.Label(
+            online,
+            text="Lichess forbids engine help in online games. The engine and the cheat "
+            "stay off while you play.",
+            style="Muted.TLabel",
+            wraplength=330,
+            justify="left",
+        ).grid(row=12, column=0, sticky="w", pady=(10, 0))
