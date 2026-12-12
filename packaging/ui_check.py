@@ -144,6 +144,16 @@ def main() -> int:
         assert app.engine_enabled is False, "the engine is on in an online game"
         assert app.explain_check.instate(["disabled"]), "the cheat is open in an online game"
 
+        app.notebook.select(app.online_tab)
+        pump(root, 0.4)
+        online_shot = ROOT / "dist" / "gui-online.png"
+        try:
+            online_shot.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["import", "-window", "root", str(online_shot)], check=False, timeout=30)
+            print("online picture:", online_shot, online_shot.exists(), flush=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print("no online picture:", exc, flush=True)
+
         app.handle_click(chess.E2)
         app.handle_click(chess.E4)
         if not wait_for(root, lambda: len(app.board.move_stack) == 2, 15):
