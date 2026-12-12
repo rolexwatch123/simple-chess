@@ -132,49 +132,86 @@ def main() -> int:
             print("FAIL: the Lichess account did not connect")
             return 1
         assert app.online_user == "Tester", app.online_user
-        app.start_online_game()
-        if not wait_for(root, lambda: bool(app.online_game), 15):
-            print("FAIL: the online game did not start")
-            return 1
-        if not wait_for(root, lambda: app.online_game.get("color") == chess.WHITE, 15):
-            print("FAIL: the colour of the online game did not arrive")
-            return 1
-        pump(root, 0.3)
-        print("online:", app.online_status_var.get(), flush=True)
-        assert app.engine_enabled is False, "the engine is on in an online game"
-        assert app.explain_check.instate(["disabled"]), "the cheat is open in an online game"
-
-        app.notebook.select(app.online_tab)
-        pump(root, 0.4)
-        online_shot = ROOT / "dist" / "gui-online.png"
-        try:
-            online_shot.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["import", "-window", "root", str(online_shot)], check=False, timeout=30)
-            print("online picture:", online_shot, online_shot.exists(), flush=True)
-        except (OSError, subprocess.SubprocessError) as exc:
-            print("no online picture:", exc, flush=True)
-
-        app.handle_click(chess.E2)
-        app.handle_click(chess.E4)
-        if not wait_for(root, lambda: len(app.board.move_stack) == 2, 15):
-            print("FAIL: the online game did not show the moves")
-            return 1
-        print("online moves:", [move.uci() for move in app.board.move_stack], flush=True)
-        assert [move.uci() for move in app.board.move_stack] == ["e2e4", "e7e5"]
-        assert server.state.moves[:1] == ["e2e4"], server.state.moves
 
         old_ask = gui.messagebox.askyesno
         gui.messagebox.askyesno = lambda *args, **kwargs: True
         try:
+            app.start_online_game()
+            if not wait_for(root, lambda: bool(app.online_game), 15):
+                print("FAIL: the online game did not start")
+                return 1
+            if not wait_for(root, lambda: app.online_game.get("color") == chess.WHITE, 15):
+                print("FAIL: the colour of the online game did not arrive")
+                return 1
+            pump(root, 0.3)
+            print("online:", app.online_status_var.get(), flush=True)
+            assert app.engine_enabled is False, "the engine is on in an online game"
+            assert app.explain_check.instate(["disabled"]), "the cheat is open in an online game"
+            assert app.research_check.instate(["disabled"]), "the study toggle is open online"
+            assert app.online_resign_button.cget("text") == "Abort", "the button is not Abort"
+
+            app.notebook.select(app.online_tab)
+            pump(root, 0.4)
+            online_shot = ROOT / "dist" / "gui-online.png"
+            try:
+                online_shot.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["import", "-window", "root", str(online_shot)], check=False, timeout=30)
+                print("online picture:", online_shot, online_shot.exists(), flush=True)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("no online picture:", exc, flush=True)
+
+            stage("abort before the first move")
             app.resign_online_game()
+            if not wait_for(root, lambda: not app.online_game.get("running"), 15):
+                print("FAIL: the game did not end before the first move")
+                return 1
+            print("online result:", app.status_var.get(), flush=True)
+            assert server.state.aborted is True, "the game was not aborted"
+            assert server.state.resigned is False, "the game was resigned before a move"
+            assert "abort" in app.status_var.get().lower(), app.status_var.get()
+
+            stage("play a move and resign")
+            app.start_online_game()
+            if not wait_for(
+                root, lambda: bool(app.online_game and app.online_game.get("running")), 15
+            ):
+                print("FAIL: the second online game did not start")
+                return 1
+            if not wait_for(root, lambda: app.online_game.get("color") == chess.WHITE, 15):
+                print("FAIL: the colour of the second game did not arrive")
+                return 1
+            app.handle_click(chess.E2)
+            app.handle_click(chess.E4)
+            if not wait_for(root, lambda: len(app.board.move_stack) == 2, 15):
+                print("FAIL: the online game did not show the moves")
+                return 1
+            print("online moves:", [move.uci() for move in app.board.move_stack], flush=True)
+            assert [move.uci() for move in app.board.move_stack] == ["e2e4", "e7e5"]
+            assert server.state.moves[:1] == ["e2e4"], server.state.moves
+            assert app.online_resign_button.cget("text") == "Resign", "the button is not Resign"
+
+            app.resign_online_game()
+            if not wait_for(root, lambda: not app.online_game.get("running"), 15):
+                print("FAIL: the online game did not end")
+                return 1
+            print("online result:", app.status_var.get(), flush=True)
+            assert server.state.resigned is True, "the game was not resigned"
+            assert "win" in app.status_var.get().lower(), app.status_var.get()
         finally:
             gui.messagebox.askyesno = old_ask
-        if not wait_for(root, lambda: not app.online_game.get("running"), 15):
-            print("FAIL: the online game did not end")
-            return 1
-        print("online result:", app.status_var.get(), flush=True)
-        assert "win" in app.status_var.get().lower(), app.status_var.get()
-        assert server.state.resigned is True
+
+    stage("study the position with the best move toggle")
+    app.research_var.set(True)
+    app._on_research_change()
+    if not wait_for(root, lambda: app.research_best is not None, 60):
+        print("FAIL: the study toggle did not find a move")
+        return 1
+    print("research:", app.best_move_var.get(), flush=True)
+    assert app.best_move_var.get().startswith("Best move:"), app.best_move_var.get()
+    app.research_var.set(False)
+    app._on_research_change()
+    pump(root, 0.2)
+    assert not app.best_move_var.get(), app.best_move_var.get()
 
     stage("back to a local game")
     app.online_game = None
