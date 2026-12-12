@@ -21,7 +21,10 @@ engines are inside, so it works on a new machine without extra steps.
   optional and only works while the cheat is on, so you can keep the cheat on and the
   explainer off.
 - Play real games on Lichess from the window: against the Lichess computer, or against
-  any player. Add your own Lichess token once.
+  any player. Add your own Lichess token once. Abort before the first move, resign after
+  it.
+- Best move (research only) on the Online tab: it studies the position between games and
+  stays off in a running game.
 - Chess.com has no public API for play. Its API only reads public data, so the window
   links to Chess.com and does not play a game there.
 - Game review: the engine checks every move and gives White and Black an accuracy score.
@@ -47,8 +50,12 @@ account can read that file. With **Any player**, the program opens the challenge
 your browser, and the game starts when a player joins.
 
 Lichess forbids engine help in online games. The engine and the cheat are off while an
-online game runs. Press **Resign** to end the game, then **New game** to play on this
-computer again.
+online game runs. Press **Abort** before the first move, or **Resign** after it, then
+**New game** to play on this computer again.
+
+The Online tab also has **Best move (research only)**. It shows the engine move for the
+position on the board when no Lichess game runs. It stays off in a running game, because
+Lichess forbids engine help.
 
 Chess.com does not offer a public API to play games. Its API only reads public data, so
 the window cannot send moves to Chess.com. The **Online** tab has a button that opens
@@ -111,6 +118,7 @@ window. Use only one file per engine, and make it executable:
 
 ```bash
 mkdir -p ~/.local/share/simple-chess/engines
+
 cp ~/Downloads/stockfish ~/.local/share/simple-chess/engines/
 chmod +x ~/.local/share/simple-chess/engines/stockfish
 ```
@@ -153,8 +161,8 @@ python3 run.py --version
 an artifact. To publish a release, push a tag:
 
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 The workflow then builds the file and attaches it to the GitHub release. The test step
