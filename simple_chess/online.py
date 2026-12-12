@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from tkinter import messagebox, ttk
@@ -16,7 +17,13 @@ import chess
 
 from . import lichess
 from .lichess import LichessClient, LichessError
-from .theme import ACCENT, EDGE, FIELD_BG, TEXT
+from .theme import ACCENT, CHEAT_DEPTH, CHEAT_SECONDS, EDGE, FIELD_BG, TEXT
+
+
+def clock_text(milliseconds: int) -> str:
+    """Write a clock value as minutes and seconds."""
+    seconds = max(0, int(milliseconds)) // 1000
+    return f"{seconds // 60}:{seconds % 60:02d}"
 
 
 class OnlineMixin:
@@ -34,6 +41,8 @@ class OnlineMixin:
         self.online_stop = threading.Event()
         self.online_stream = None
         self.online_event_stream = None
+        self.clock_white_var = tk.StringVar(value="White --:--")
+        self.clock_black_var = tk.StringVar(value="Black --:--")
         self.research_var = tk.BooleanVar(value=False)
         self.research_best: chess.Move | None = None
         self.research_check = None
@@ -143,6 +152,10 @@ class OnlineMixin:
             "moves": [],
             "white_name": "",
             "black_name": "",
+            "wtime": 0,
+            "btime": 0,
+            "white_turn": True,
+            "clock_at": time.monotonic(),
         }
         if colour is not None:
             self.human_color = colour
@@ -151,8 +164,8 @@ class OnlineMixin:
         if self.research_var.get():
             self.research_var.set(False)
         self.research_best = None
-        if self.research_check is not None:
-            self.research_check.state(["disabled"])
+        self.clock_white_var.set("White --:--")
+        self.clock_black_var.set("Black --:--")
         self._set_online_controls(True)
         self._refresh()
         self.online_status_var.set("Game started.")
@@ -186,7 +199,7 @@ class OnlineMixin:
         self.online_start_button.state(["disabled"] if active else ["!disabled"])
         self.online_resign_button.state(["!disabled"] if active else ["disabled"])
         if self.research_check is not None:
-            self.research_check.state(["disabled"] if active else ["!disabled"])
+            self.research_check.state(["!disabled"])
         if active:
             self.explain_check.state(["disabled"])
         elif self.cheat_var.get():
@@ -232,20 +245,26 @@ class OnlineMixin:
             self.online_resign_button.configure(text=label)
 
     def _on_research_change(self) -> None:
-        """The study toggle never runs while a Lichess game is live."""
+        """Study the position. The player may ignore the fair play warning."""
         if self.research_var.get() and self._online_running():
-            self.research_var.set(False)
-            if self.research_check is not None:
-                self.research_check.state(["disabled"])
-            self.detail_var.set("Lichess forbids engine help in a running game.")
-            messagebox.showinfo(
-                "Fair play",
-                "Lichess forbids engine help in a running game.",
+            if not messagebox.askokcancel(
+                "Engine help warning",
+                "Lichess forbids engine help in a running game.\n"
+                "If you use the best move, Lichess can close your account.\n\n"
+                "Press OK to use the best move anyway.",
+                icon="warning",
                 parent=self.root,
-            )
-            return
+            ):
+                self.research_var.set(False)
+                self.research_best = None
+                self._update_cheat()
+                return
+            self.detail_var.set("Warning: engine help is against the Lichess rules.")
         self.research_best = None
-        self._request_live_eval()
+        if self._online_running():
+            self._request_research_eval()
+        else:
+            self._request_live_eval()
         self._update_cheat()
 
     def _send_online_move(self, move: chess.Move) -> None:
@@ -269,7 +288,49 @@ class OnlineMixin:
                 self._handle_online(self.online_queue.get_nowait())
         except queue.Empty:
             pass
+        self._tick_clock()
         self.root.after(120, self._poll_online)
+
+    def _store_clock(self, state: dict, moves: list[str]) -> None:
+        """Keep the times that Lichess sends with each event."""
+        game = self.online_game
+        if game is None:
+            return
+        game["wtime"] = int(state.get("wtime") or 0)
+        game["btime"] = int(state.get("btime") or 0)
+        game["white_turn"] = len(moves) % 2 == 0
+        game["clock_at"] = time.monotonic()
+        self._tick_clock()
+
+    def _tick_clock(self) -> None:
+        """Show the clocks and let the side to move run down."""
+        game = self.online_game
+        if game is None:
+            self.clock_white_var.set("White --:--")
+            self.clock_black_var.set("Black --:--")
+            return
+        wtime = int(game.get("wtime") or 0)
+        btime = int(game.get("btime") or 0)
+        if game.get("running") and game.get("status") == "started":
+            spent = int((time.monotonic() - float(game.get("clock_at") or 0.0)) * 1000)
+            if game.get("white_turn"):
+                wtime -= spent
+            else:
+                btime -= spent
+        self.clock_white_var.set("White " + clock_text(wtime))
+        self.clock_black_var.set("Black " + clock_text(btime))
+
+    def _request_research_eval(self) -> None:
+        """Ask the engine for the best move, also in a Lichess game."""
+        if self.spec is None or self.review_running or self.engine_thinking:
+            return
+        if self.board.is_game_over():
+            return
+        self._eval_counter += 1
+        self.live_token = self._eval_counter
+        self.service.evaluate(
+            self.board, self.live_token, CHEAT_SECONDS, CHEAT_DEPTH, 20
+        )
 
     def _handle_online(self, event: tuple) -> None:
         kind = event[0]
@@ -333,6 +394,7 @@ class OnlineMixin:
         self._online_sync(moves)
         status = str(state.get("status") or "started")
         game["status"] = status
+        self._store_clock(state, moves)
         if status in lichess.FINAL_STATUS:
             game["running"] = False
             game["result"] = self._online_result(status, state.get("winner"))
@@ -341,6 +403,9 @@ class OnlineMixin:
             self._refresh()
             self.detail_var.set(f"{game['result']} Press New game to play here.")
             return
+        if self.research_var.get():
+            self.research_best = None
+            self._request_research_eval()
         self._refresh()
 
     def _online_players(self, event: dict) -> None:
@@ -502,7 +567,7 @@ class OnlineMixin:
         ).grid(row=0, column=1, sticky="ew")
 
         button_row = ttk.Frame(online)
-        button_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        button_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         button_row.columnconfigure(0, weight=1)
         self.online_start_button = ttk.Button(
             button_row, text="Start game", style="Accent.TButton", command=self.start_online_game
@@ -514,28 +579,54 @@ class OnlineMixin:
         self.online_resign_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
         self.online_resign_button.state(["disabled"])
 
+        clock_display = ttk.Frame(online)
+        clock_display.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        clock_display.columnconfigure(0, weight=1)
+        clock_display.columnconfigure(1, weight=1)
+        self.clock_white_label = ttk.Label(
+            clock_display,
+            textvariable=self.clock_white_var,
+            font=(self.base_family, 11, "bold"),
+        )
+        self.clock_white_label.grid(row=0, column=0, sticky="w")
+        self.clock_black_label = ttk.Label(
+            clock_display,
+            textvariable=self.clock_black_var,
+            font=(self.base_family, 11, "bold"),
+        )
+        self.clock_black_label.grid(row=0, column=1, sticky="e")
+
         self.research_check = ttk.Checkbutton(
             online,
             text="Best move (research only)",
             variable=self.research_var,
             command=self._on_research_change,
         )
-        self.research_check.grid(row=9, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.research_check.grid(row=10, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-        ttk.Separator(online, orient="horizontal").grid(
-            row=10, column=0, columnspan=2, sticky="ew", pady=(8, 6)
-        )
-
-        ttk.Label(online, text="Chess.com", font=(self.base_family, 11, "bold")).grid(
-            row=11, column=0, columnspan=2, sticky="w"
-        )
-        ttk.Label(
+        self.research_warning = ttk.Label(
             online,
-            text="Chess.com has no public API for play. This button opens the site.",
+            text="Warning: Lichess forbids engine help in a running game.",
             style="Muted.TLabel",
             wraplength=330,
             justify="left",
-        ).grid(row=12, column=0, columnspan=2, sticky="w", pady=(2, 4))
+        )
+        self.research_warning.grid(row=11, column=0, columnspan=2, sticky="w")
+
+        ttk.Separator(online, orient="horizontal").grid(
+            row=12, column=0, columnspan=2, sticky="ew", pady=(6, 4)
+        )
+
+        ttk.Label(online, text="Chess.com", font=(self.base_family, 11, "bold")).grid(
+            row=13, column=0, columnspan=2, sticky="w"
+        )
+        ttk.Label(
+            online,
+            text="Chess.com has no public API for play.",
+            style="Muted.TLabel",
+            wraplength=330,
+            justify="left",
+        ).grid(row=14, column=0, columnspan=2, sticky="w", pady=(2, 4))
         ttk.Button(
             online, text="Open Chess.com in the browser", command=self.open_chesscom
-        ).grid(row=13, column=0, columnspan=2, sticky="ew")
+        ).grid(row=15, column=0, columnspan=2, sticky="ew")

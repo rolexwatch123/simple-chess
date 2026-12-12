@@ -147,7 +147,11 @@ def main() -> int:
             print("online:", app.online_status_var.get(), flush=True)
             assert app.engine_enabled is False, "the engine is on in an online game"
             assert app.explain_check.instate(["disabled"]), "the cheat is open in an online game"
-            assert app.research_check.instate(["disabled"]), "the study toggle is open online"
+            assert not app.research_check.instate(["disabled"]), "the study toggle is closed online"
+            assert "forbids" in app.research_warning.cget("text"), app.research_warning.cget("text")
+            assert app.clock_white_var.get().startswith("White "), app.clock_white_var.get()
+            assert app.clock_black_var.get().startswith("Black "), app.clock_black_var.get()
+            assert "--:--" not in app.clock_white_var.get(), "the clock did not start"
             assert app.online_resign_button.cget("text") == "Abort", "the button is not Abort"
 
             app.notebook.select(app.online_tab)
@@ -159,6 +163,24 @@ def main() -> int:
                 print("online picture:", online_shot, online_shot.exists(), flush=True)
             except (OSError, subprocess.SubprocessError) as exc:
                 print("no online picture:", exc, flush=True)
+
+            stage("ask for the best move during the game")
+            old_ok = gui.messagebox.askokcancel
+            gui.messagebox.askokcancel = lambda *args, **kwargs: True
+            try:
+                app.research_var.set(True)
+                app._on_research_change()
+            finally:
+                gui.messagebox.askokcancel = old_ok
+            if not wait_for(root, lambda: app.research_best is not None, 60):
+                print("FAIL: the study toggle did not find a move in the game")
+                return 1
+            print("research in game:", app.best_move_var.get(), flush=True)
+            print("clock:", app.clock_white_var.get(), app.clock_black_var.get(), flush=True)
+            assert app.best_move_var.get().startswith("Best move:"), app.best_move_var.get()
+            app.research_var.set(False)
+            app._on_research_change()
+            pump(root, 0.2)
 
             stage("abort before the first move")
             app.resign_online_game()
