@@ -16,6 +16,10 @@ engines are inside, so it works on a new machine without extra steps.
 - Promotion window, undo, flip board, and a move list with standard notation (SAN).
 - Pieces glide to their new square, and the evaluation bar moves smoothly.
 - The engine bar shows the depth, the number of nodes, the score and the best line.
+- Cheat, off by default: a blue arrow shows the best move and the window names it.
+- Best move explainer, under the cheat: it says in words why the move is good. It is
+  optional and only works while the cheat is on, so you can keep the cheat on and the
+  explainer off.
 - Game review: the engine checks every move and gives White and Black an accuracy score.
   Weak moves are marked in the move list. Click a move to see that position again.
 - Arrow keys step through the game, Esc returns to the live position.
@@ -127,9 +131,9 @@ git push origin v1.1.0
 ```
 
 The workflow then builds the file and attaches it to the GitHub release. The test step
-runs the AppImage with `--check-engines`, opens the window under Xvfb, plays a short game
-and reviews it (`packaging/ui_check.py`). It also keeps a picture of the window in the
-artifact.
+runs the AppImage with `--check-engines`, opens the window under Xvfb, plays a short game,
+turns on the cheat and the explainer, and reviews the game (`packaging/ui_check.py`). It
+also keeps a picture of the window in the artifact.
 
 The build runs on `ubuntu-22.04`, so the AppImage uses an older glibc and runs on more
 distributions.
@@ -146,6 +150,7 @@ simple_chess/
   theme.py           colours and the ttk style
   engine_service.py  runs one engine in a worker thread
   engines.py         finds the engine files
+  explain.py         says why a move is good
   mini_engine.py     the built-in UCI engine
   main.py            command line entry point
   paths.py           file locations
