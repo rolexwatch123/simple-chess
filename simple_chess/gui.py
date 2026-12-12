@@ -758,7 +758,7 @@ class ChessApp:
 
     def _request_review_position(self) -> None:
         review = self.review
-        if review is None or not review["running"]:
+        if review is None or not self.review_running:
             return
         index = review["next"]
         if index >= review["total"]:
