@@ -11,321 +11,29 @@ import chess
 import chess.pgn
 
 from . import __version__, engines, paths
+from .board import BoardView, EvalBar
 from .engine_service import LEVELS, EngineService, Level
-
-# Board colours (classic wood).
-LIGHT_SQUARE = "#f0d9b5"
-DARK_SQUARE = "#b58863"
-BOARD_EDGE = "#8a6642"
-LAST_MOVE = "#f6f669"
-SELECTED = "#f7d94c"
-LEGAL_DOT = "#2f4f2f"
-CHECK_MARK = "#d64545"
-COORD_ON_LIGHT = "#a3825f"
-COORD_ON_DARK = "#f0d9b5"
-
-PIECE_GLYPHS = {
-    chess.PAWN: "\u265f",
-    chess.KNIGHT: "\u265e",
-    chess.BISHOP: "\u265d",
-    chess.ROOK: "\u265c",
-    chess.QUEEN: "\u265b",
-    chess.KING: "\u265a",
-}
-
-FONT_CANDIDATES = (
-    "DejaVu Sans",
-    "Noto Sans Symbols 2",
-    "Symbola",
-    "FreeSerif",
-    "Liberation Serif",
-    "Segoe UI Symbol",
-    "Arial Unicode MS",
+from .theme import (
+    ACCENT,
+    ACCENT_DARK,
+    CARD_BG,
+    EDGE,
+    FIELD_BG,
+    LIVE_DEPTH,
+    LIVE_SECONDS,
+    MOVE_MARKS,
+    MUTED,
+    PIECE_GLYPHS,
+    REVIEW_DEPTH,
+    REVIEW_SECONDS,
+    TEXT,
+    WINDOW_BG,
+    _classify,
+    _move_accuracy,
+    _pov_value,
+    _score_text,
+    _theme,
 )
-
-
-def _piece_font_family(widget: tk.Misc) -> str:
-    available = set(tkfont.families(widget))
-    for family in FONT_CANDIDATES:
-        if family in available:
-            return family
-    return tkfont.nametofont("TkDefaultFont").actual("family")
-
-
-def _score_text(centipawns: int | None, mate: int | None) -> str:
-    if mate is not None:
-        return f"Mate in {abs(mate)}" if mate > 0 else f"Mate against in {abs(mate)}"
-    if centipawns is None:
-        return ""
-    return f"{centipawns / 100:+.2f}"
-
-
-class BoardView(tk.Canvas):
-    """Draws the position and turns mouse input into clicks and drops."""
-
-    def __init__(self, master: tk.Misc, on_click, on_drop) -> None:
-        super().__init__(
-            master,
-            width=560,
-            height=560,
-            highlightthickness=0,
-            borderwidth=0,
-            background=BOARD_EDGE,
-            takefocus=True,
-        )
-        self.on_click = on_click
-        self.on_drop = on_drop
-        self.board = chess.Board()
-        self.flipped = False
-        self.selected: chess.Square | None = None
-        self.targets: set[chess.Square] = set()
-        self.last_move: chess.Move | None = None
-        self.checked_king: chess.Square | None = None
-        self.family = _piece_font_family(self)
-        self._size = 560.0
-        self._square = 70.0
-        self._origin = (0.0, 0.0)
-        self._font: tkfont.Font | None = None
-        self._font_size = 0
-        self._press_square: chess.Square | None = None
-        self._press_xy = (0, 0)
-        self._dragging = False
-        self.bind("<Configure>", self._on_configure)
-        self.bind("<Button-1>", self._on_press)
-        self.bind("<B1-Motion>", self._on_motion)
-        self.bind("<ButtonRelease-1>", self._on_release)
-
-    # -- state --------------------------------------------------------
-    def set_position(
-        self,
-        board: chess.Board,
-        selected: chess.Square | None,
-        targets: set[chess.Square],
-        last_move: chess.Move | None,
-        checked_king: chess.Square | None,
-    ) -> None:
-        self.board = board
-        self.selected = selected
-        self.targets = set(targets)
-        self.last_move = last_move
-        self.checked_king = checked_king
-        self.redraw()
-
-    # -- geometry -----------------------------------------------------
-    def _on_configure(self, event: tk.Event) -> None:
-        size = max(160.0, float(min(event.width, event.height)))
-        self._size = size
-        self._square = size / 8.0
-        self._origin = ((event.width - size) / 2.0, (event.height - size) / 2.0)
-        self._font = None
-        self.redraw()
-
-    def _square_origin(self, square: chess.Square) -> tuple[float, float]:
-        file = chess.square_file(square)
-        rank = chess.square_rank(square)
-        column = 7 - file if self.flipped else file
-        row = rank if self.flipped else 7 - rank
-        x = self._origin[0] + column * self._square
-        y = self._origin[1] + row * self._square
-        return x, y
-
-    def _hit(self, x: int, y: int) -> chess.Square | None:
-        left, top = self._origin
-        if not (left <= x < left + self._size and top <= y < top + self._size):
-            return None
-        column = int((x - left) // self._square)
-        row = int((y - top) // self._square)
-        column = min(7, max(0, column))
-        row = min(7, max(0, row))
-        file = 7 - column if self.flipped else column
-        rank = row if self.flipped else 7 - row
-        return chess.square(file, rank)
-
-    def _piece_font(self) -> tkfont.Font:
-        size = int(self._square * 0.8)
-        if self._font is None or size != self._font_size:
-            self._font = tkfont.Font(self, family=self.family, size=-size)
-            self._font_size = size
-        return self._font
-
-    # -- input --------------------------------------------------------
-    def _on_press(self, event: tk.Event) -> None:
-        self._press_square = self._hit(event.x, event.y)
-        self._press_xy = (event.x, event.y)
-        self._dragging = False
-
-    def _on_motion(self, event: tk.Event) -> None:
-        if self._press_square is None:
-            return
-        if not self._dragging:
-            dx = abs(event.x - self._press_xy[0])
-            dy = abs(event.y - self._press_xy[1])
-            if dx + dy < 6:
-                return
-            piece = self.board.piece_at(self._press_square)
-            if piece is None or piece.color != self.board.turn:
-                return
-            self._dragging = True
-        self.delete("drag")
-        piece = self.board.piece_at(self._press_square)
-        if piece is not None:
-            self.create_text(
-                event.x,
-                event.y,
-                text=PIECE_GLYPHS[piece.piece_type],
-                font=self._piece_font(),
-                fill="#ffffff" if piece.color == chess.WHITE else "#111111",
-                tags="drag",
-            )
-
-    def _on_release(self, event: tk.Event) -> None:
-        start = self._press_square
-        target = self._hit(event.x, event.y)
-        dragging = self._dragging
-        self._press_square = None
-        self._dragging = False
-        self.delete("drag")
-        if start is not None and dragging and target is not None and target != start:
-            self.on_drop(start, target)
-        elif target is not None:
-            self.on_click(target)
-        self.redraw()
-
-    # -- drawing ------------------------------------------------------
-    def redraw(self) -> None:
-        self.delete("all")
-        size, square = self._size, self._square
-        if square <= 1:
-            return
-        left, top = self._origin
-        self.create_rectangle(
-            left - 2, top - 2, left + size + 2, top + size + 2, outline=BOARD_EDGE, width=4
-        )
-
-        for rank in range(8):
-            for file in range(8):
-                square_index = chess.square(file, rank)
-                x, y = self._square_origin(square_index)
-                light = (file + rank) % 2 == 1
-                self.create_rectangle(
-                    x,
-                    y,
-                    x + square,
-                    y + square,
-                    fill=LIGHT_SQUARE if light else DARK_SQUARE,
-                    outline="",
-                )
-
-        for move_square in (
-            (self.last_move.from_square, self.last_move.to_square) if self.last_move else ()
-        ):
-            x, y = self._square_origin(move_square)
-            self.create_rectangle(
-                x, y, x + square, y + square, fill=LAST_MOVE, outline="", stipple="gray50"
-            )
-
-        if self.selected is not None:
-            x, y = self._square_origin(self.selected)
-            self.create_rectangle(
-                x, y, x + square, y + square, fill=SELECTED, outline="", stipple="gray50"
-            )
-
-        if self.checked_king is not None:
-            x, y = self._square_origin(self.checked_king)
-            self.create_oval(
-                x + square * 0.1,
-                y + square * 0.1,
-                x + square * 0.9,
-                y + square * 0.9,
-                fill=CHECK_MARK,
-                outline="",
-                stipple="gray25",
-            )
-
-        for piece_square, piece in self.board.piece_map().items():
-            self._draw_piece(piece_square, piece)
-
-        for target in self.targets:
-            x, y = self._square_origin(target)
-            centre_x, centre_y = x + square / 2, y + square / 2
-            if self.board.piece_at(target) is not None:
-                radius = square * 0.42
-                self.create_oval(
-                    centre_x - radius,
-                    centre_y - radius,
-                    centre_x + radius,
-                    centre_y + radius,
-                    outline=LEGAL_DOT,
-                    width=max(2.0, square * 0.06),
-                )
-            else:
-                radius = square * 0.13
-                self.create_oval(
-                    centre_x - radius,
-                    centre_y - radius,
-                    centre_x + radius,
-                    centre_y + radius,
-                    fill=LEGAL_DOT,
-                    outline="",
-                    stipple="gray50",
-                )
-
-        self._draw_coordinates()
-
-    def _draw_piece(self, square_index: chess.Square, piece) -> None:
-        x, y = self._square_origin(square_index)
-        centre_x = x + self._square / 2
-        centre_y = y + self._square / 2
-        glyph = PIECE_GLYPHS[piece.piece_type]
-        font = self._piece_font()
-        if piece.color == chess.WHITE:
-            offset = max(1.0, self._square * 0.02)
-            self.create_text(
-                centre_x + offset,
-                centre_y + offset,
-                text=glyph,
-                font=font,
-                fill="#5b4632",
-                anchor="center",
-            )
-        self.create_text(
-            centre_x,
-            centre_y,
-            text=glyph,
-            font=font,
-            fill="#ffffff" if piece.color == chess.WHITE else "#141414",
-            anchor="center",
-        )
-
-    def _draw_coordinates(self) -> None:
-        size = max(8, int(self._square * 0.19))
-        font = (self.family, -size)
-        for column in range(8):
-            file = 7 - column if self.flipped else column
-            x = self._origin[0] + column * self._square + self._square - size * 0.7
-            y = self._origin[1] + 8 * self._square - size * 0.7
-            light = (file + 7) % 2 == 1
-            self.create_text(
-                x,
-                y,
-                text=chess.FILE_NAMES[file],
-                font=font,
-                fill=COORD_ON_LIGHT if light else COORD_ON_DARK,
-                anchor="se",
-            )
-        for row in range(8):
-            rank = row if self.flipped else 7 - row
-            x = self._origin[0] + size * 0.35
-            y = self._origin[1] + row * self._square + size * 0.6
-            light = rank % 2 == 1
-            self.create_text(
-                x,
-                y,
-                text=str(rank + 1),
-                font=font,
-                fill=COORD_ON_LIGHT if light else COORD_ON_DARK,
-                anchor="nw",
-            )
 
 
 class ChessApp:
@@ -350,6 +58,22 @@ class ChessApp:
         self.targets: set[chess.Square] = set()
         self.last_move: chess.Move | None = None
 
+        # Score of the position on the screen, in white pawns.
+        self.score_cp: int | None = None
+        self.score_mate: int | None = None
+        self.score_line = ""
+        self.score_depth: int | None = None
+        self.score_nodes: int | None = None
+        self._eval_counter = 0
+        self.live_token = 0
+
+        # Review state.
+        self.view_ply: int | None = None
+        self.review: dict | None = None
+        self.review_running = False
+        self.review_moves: dict[int, dict] = {}
+        self.review_positions: list[chess.Board] = []
+
         self.engine_events: "queue.Queue[tuple]" = queue.Queue()
         self.service = EngineService(self.engine_events)
         self.specs = engines.discover()
@@ -361,37 +85,65 @@ class ChessApp:
             self.service.select(self.spec)
         self.new_game()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.root.after(80, self._poll_engine)
+        self.root.after(60, self._poll_engine)
         self.root.bind("<Control-n>", lambda _event: self.new_game())
         self.root.bind("<Control-z>", lambda _event: self.undo())
         self.root.bind("<Control-f>", lambda _event: self.flip_board())
+        self.root.bind("<Control-r>", lambda _event: self.start_review())
+        self.root.bind("<Left>", lambda _event: self.step(-1))
+        self.root.bind("<Right>", lambda _event: self.step(1))
+        self.root.bind("<Home>", lambda _event: self.go_to_ply(0))
+        self.root.bind("<End>", lambda _event: self.go_to_ply(len(self.board.move_stack)))
+        self.root.bind("<Escape>", lambda _event: self.go_to_ply(len(self.board.move_stack)))
 
     # -- construction -------------------------------------------------
     def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=12)
+        outer = ttk.Frame(self.root, style="Dark.TFrame", padding=14)
         outer.pack(fill="both", expand=True)
-        outer.rowconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
         outer.columnconfigure(0, weight=1)
 
-        holder = ttk.Frame(outer)
+        header = ttk.Frame(outer, style="Dark.TFrame")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        header.columnconfigure(1, weight=1)
+        ttk.Label(
+            header,
+            text="Simple Chess",
+            style="Dark.TLabel",
+            font=(self.base_family, 16, "bold"),
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            header,
+            text=f"  version {__version__}",
+            style="Dark.TLabel",
+            foreground=MUTED,
+        ).grid(row=0, column=1, sticky="w")
+
+        body = ttk.Frame(outer, style="Dark.TFrame")
+        body.grid(row=1, column=0, sticky="nsew")
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
+
+        holder = tk.Frame(body, bg=WINDOW_BG)
         holder.grid(row=0, column=0, sticky="nsew")
-        holder.rowconfigure(0, weight=1)
-        holder.columnconfigure(0, weight=1)
         holder.bind("<Configure>", self._fit_board)
         self.board_holder = holder
         self.board_view = BoardView(holder, on_click=self.handle_click, on_drop=self.handle_drop)
         self.board_view.place(x=0, y=0, width=560, height=560)
+        self.eval_bar = EvalBar(holder)
+        self.eval_bar.place(x=0, y=0, width=26, height=560)
 
-        panel = ttk.Frame(outer, padding=(18, 0, 0, 0))
-        panel.grid(row=0, column=1, sticky="ns")
+        panel = tk.Frame(body, bg=CARD_BG, padx=16, pady=14, highlightthickness=0)
+        panel.grid(row=0, column=1, sticky="ns", padx=(16, 0))
         panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(3, weight=1)
 
         self.status_var = tk.StringVar(value="")
         ttk.Label(
             panel,
             textvariable=self.status_var,
             font=(self.base_family, 13, "bold"),
-            wraplength=300,
+            wraplength=352,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
 
@@ -399,124 +151,254 @@ class ChessApp:
         ttk.Label(
             panel,
             textvariable=self.detail_var,
-            foreground="#5f5f5f",
-            wraplength=300,
+            style="Muted.TLabel",
+            wraplength=352,
             justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(3, 0))
+
+        self._build_engine_bar(panel, row=2)
+        self._build_tabs(panel, row=3)
+        self._build_footer(panel, row=4)
+
+    def _build_engine_bar(self, panel: tk.Frame, row: int) -> None:
+        bar = tk.Frame(panel, bg=FIELD_BG, padx=12, pady=10, highlightthickness=1)
+        bar.configure(highlightbackground=EDGE, highlightcolor=EDGE)
+        bar.grid(row=row, column=0, sticky="ew", pady=(12, 0))
+        bar.columnconfigure(0, weight=1)
+
+        top = tk.Frame(bar, bg=FIELD_BG)
+        top.grid(row=0, column=0, sticky="ew")
+        top.columnconfigure(0, weight=1)
+
+        self.engine_name_var = tk.StringVar(value="Engine")
+        tk.Label(
+            top,
+            textvariable=self.engine_name_var,
+            bg=FIELD_BG,
+            fg=TEXT,
+            font=(self.base_family, 11, "bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        self.engine_score_var = tk.StringVar(value="")
+        tk.Label(
+            top,
+            textvariable=self.engine_score_var,
+            bg=FIELD_BG,
+            fg=ACCENT,
+            font=(self.base_family, 12, "bold"),
+            anchor="e",
+        ).grid(row=0, column=1, sticky="e")
+
+        self.engine_info_var = tk.StringVar(value="")
+        tk.Label(
+            bar,
+            textvariable=self.engine_info_var,
+            bg=FIELD_BG,
+            fg=MUTED,
+            font=(self.base_family, 9),
+            anchor="w",
         ).grid(row=1, column=0, sticky="w", pady=(2, 0))
 
-        row = 2
-        engine_box = ttk.Frame(panel)
-        engine_box.grid(row=row, column=0, sticky="ew", pady=(12, 0))
-        engine_box.columnconfigure(0, weight=1)
-        ttk.Label(engine_box, text="Engine").grid(row=0, column=0, columnspan=2, sticky="w")
+        self.engine_line_var = tk.StringVar(value="")
+        tk.Label(
+            bar,
+            textvariable=self.engine_line_var,
+            bg=FIELD_BG,
+            fg="#b9c6d4",
+            font=(self.base_family, 9),
+            anchor="w",
+            justify="left",
+            wraplength=320,
+        ).grid(row=2, column=0, sticky="w", pady=(3, 0))
+
+    def _build_tabs(self, panel: tk.Frame, row: int) -> None:
+        notebook = ttk.Notebook(panel)
+        notebook.grid(row=row, column=0, sticky="nsew", pady=(12, 0))
+        self.notebook = notebook
+
+        play = ttk.Frame(notebook, padding=10)
+        notebook.add(play, text="Play")
+        play.columnconfigure(0, weight=1)
+        play.columnconfigure(1, weight=1)
+
+        ttk.Label(play, text="Engine").grid(row=0, column=0, columnspan=2, sticky="w")
+        engine_row = ttk.Frame(play)
+        engine_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+        engine_row.columnconfigure(0, weight=1)
         self.engine_var = tk.StringVar(value=self.spec.label if self.spec else "No engine")
         self.engine_combo = ttk.Combobox(
-            engine_box,
+            engine_row,
             textvariable=self.engine_var,
             values=[spec.label for spec in self.specs],
             state="readonly",
-            width=22,
         )
-        self.engine_combo.grid(row=1, column=0, sticky="ew")
+        self.engine_combo.grid(row=0, column=0, sticky="ew")
         self.engine_combo.bind("<<ComboboxSelected>>", self._on_engine_change)
-        ttk.Button(engine_box, text="Scan", width=6, command=self.rescan_engines).grid(
-            row=1, column=1, padx=(6, 0)
+        ttk.Button(engine_row, text="Scan", width=6, command=self.rescan_engines).grid(
+            row=0, column=1, padx=(6, 0)
         )
 
-        row += 1
-        ttk.Label(panel, text="Strength").grid(row=row, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(play, text="Strength").grid(row=2, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(play, text="Play as").grid(row=2, column=1, sticky="w", padx=(8, 0), pady=(10, 0))
         self.level_var = tk.StringVar(value=self.level.label)
         level_combo = ttk.Combobox(
-            panel,
-            textvariable=self.level_var,
-            values=[level.label for level in LEVELS],
-            state="readonly",
-            width=24,
+            play, textvariable=self.level_var, values=[level.label for level in LEVELS], state="readonly"
         )
-        level_combo.grid(row=row + 1, column=0, sticky="ew")
+        level_combo.grid(row=3, column=0, sticky="ew", pady=(2, 0))
         level_combo.bind("<<ComboboxSelected>>", self._on_level_change)
-
-        row += 2
-        ttk.Label(panel, text="Play as").grid(row=row, column=0, sticky="w", pady=(10, 0))
         self.side_var = tk.StringVar(value="White")
         side_combo = ttk.Combobox(
-            panel,
-            textvariable=self.side_var,
-            values=["White", "Black"],
-            state="readonly",
-            width=24,
+            play, textvariable=self.side_var, values=["White", "Black"], state="readonly"
         )
-        side_combo.grid(row=row + 1, column=0, sticky="ew")
+        side_combo.grid(row=3, column=1, sticky="ew", padx=(8, 0), pady=(2, 0))
         side_combo.bind("<<ComboboxSelected>>", self._on_side_change)
 
-        row += 2
-        ttk.Label(panel, text="Opponent").grid(row=row, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(play, text="Opponent").grid(row=4, column=0, sticky="w", pady=(10, 0))
         self.opponent_var = tk.StringVar(value="Engine")
         opponent_combo = ttk.Combobox(
-            panel,
+            play,
             textvariable=self.opponent_var,
             values=["Engine", "Human (two players)"],
             state="readonly",
-            width=24,
         )
-        opponent_combo.grid(row=row + 1, column=0, sticky="ew")
+        opponent_combo.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(2, 0))
         opponent_combo.bind("<<ComboboxSelected>>", self._on_opponent_change)
 
-        row += 2
-        buttons = ttk.Frame(panel)
-        buttons.grid(row=row, column=0, sticky="ew", pady=(12, 0))
-        buttons.columnconfigure(0, weight=1)
-        buttons.columnconfigure(1, weight=1)
-        ttk.Button(buttons, text="New game", command=self.new_game).grid(
+        buttons = ttk.Frame(play)
+        buttons.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(12, 8))
+        for column in range(3):
+            buttons.columnconfigure(column, weight=1)
+        ttk.Button(buttons, text="New game", style="Accent.TButton", command=self.new_game).grid(
             row=0, column=0, columnspan=2, sticky="ew"
         )
-        ttk.Button(buttons, text="Undo", command=self.undo).grid(row=1, column=0, sticky="ew", pady=4)
+        self.live_button = ttk.Button(buttons, text="Live", command=self.go_live)
+        self.live_button.grid(row=0, column=2, sticky="ew", padx=(6, 0))
+        self.live_button.state(["disabled"])
+        ttk.Button(buttons, text="Undo", command=self.undo).grid(row=1, column=0, sticky="ew", pady=(6, 0))
         ttk.Button(buttons, text="Flip board", command=self.flip_board).grid(
-            row=1, column=1, sticky="ew", padx=(6, 0), pady=4
+            row=1, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=(6, 0)
         )
 
-        row += 1
-        ttk.Label(panel, text="Moves").grid(row=row, column=0, sticky="w", pady=(10, 2))
-        moves_frame = ttk.Frame(panel)
-        moves_frame.grid(row=row + 1, column=0, sticky="nsew")
-        panel.rowconfigure(row + 1, weight=1)
+        ttk.Label(play, text="Moves").grid(row=7, column=0, columnspan=2, sticky="nw", pady=(4, 2))
+        moves_frame = ttk.Frame(play)
+        moves_frame.grid(row=8, column=0, columnspan=2, sticky="nsew")
+        play.rowconfigure(8, weight=1)
         self.moves_text = tk.Text(
             moves_frame,
-            width=30,
-            height=12,
+            width=34,
+            height=8,
             wrap="none",
             state="disabled",
-            relief="solid",
-            borderwidth=1,
-            font=tkfont.nametofont("TkFixedFont"),
+            relief="flat",
+            borderwidth=0,
+            padx=8,
+            pady=6,
+            bg=FIELD_BG,
+            fg=TEXT,
+            insertbackground=TEXT,
+            selectbackground=ACCENT_DARK,
+            selectforeground="#ffffff",
+            font=(tkfont.nametofont("TkFixedFont").actual("family"), 11),
+            cursor="arrow",
         )
         scroll = ttk.Scrollbar(moves_frame, orient="vertical", command=self.moves_text.yview)
         self.moves_text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.moves_text.pack(side="left", fill="both", expand=True)
+        self.moves_text.tag_configure("num", foreground=MUTED)
+        self.moves_text.tag_configure("move", foreground=TEXT)
+        self.moves_text.tag_configure("start", foreground=MUTED)
+        self.moves_text.tag_configure("current", background=ACCENT_DARK, foreground="#ffffff")
+        for label, (_mark, colour) in MOVE_MARKS.items():
+            self.moves_text.tag_configure(f"mark_{label}", foreground=colour)
+        self.moves_text.bind("<Button-1>", self._on_moves_click)
+        self.moves_text.bind("<Motion>", self._on_moves_motion)
 
-        row += 2
-        self.eval_var = tk.StringVar(value="")
-        ttk.Label(panel, textvariable=self.eval_var, foreground="#5f5f5f").grid(
-            row=row, column=0, sticky="w", pady=(8, 0)
-        )
+        review = ttk.Frame(notebook, padding=10)
+        notebook.add(review, text="Review")
+        self.review_tab = review
+        review.columnconfigure(0, weight=1)
+        review.rowconfigure(6, weight=1)
 
-        row += 1
-        save_row = ttk.Frame(panel)
-        save_row.grid(row=row, column=0, sticky="ew", pady=(6, 0))
-        save_row.columnconfigure(0, weight=1)
-        save_row.columnconfigure(1, weight=1)
-        ttk.Button(save_row, text="Save PGN", command=self.save_pgn).grid(
-            row=0, column=0, sticky="ew"
+        ttk.Label(
+            review, text="Check every move with the engine", font=(self.base_family, 11, "bold")
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            review,
+            text="The engine looks at each position and shows the mistakes.",
+            style="Muted.TLabel",
+            wraplength=320,
+            justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(2, 8))
+
+        self.review_button = ttk.Button(
+            review, text="Review game", style="Accent.TButton", command=self.start_review
         )
-        ttk.Button(save_row, text="Copy FEN", command=self.copy_fen).grid(
+        self.review_button.grid(row=2, column=0, sticky="ew")
+        self.review_progress = ttk.Progressbar(review, mode="determinate", maximum=1, value=0)
+        self.review_progress.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+
+        self.accuracy_var = tk.StringVar(value="No review yet.")
+        ttk.Label(
+            review,
+            textvariable=self.accuracy_var,
+            font=(self.base_family, 11, "bold"),
+            wraplength=320,
+            justify="left",
+        ).grid(row=4, column=0, sticky="w", pady=(10, 2))
+
+        self.counts_var = tk.StringVar(value="Press Review game to check the moves.")
+        ttk.Label(
+            review,
+            textvariable=self.counts_var,
+            style="Muted.TLabel",
+            wraplength=320,
+            justify="left",
+        ).grid(row=5, column=0, sticky="w")
+
+        self.review_text = tk.Text(
+            review,
+            width=34,
+            height=7,
+            wrap="word",
+            state="disabled",
+            relief="flat",
+            borderwidth=0,
+            padx=8,
+            pady=6,
+            bg=FIELD_BG,
+            fg=TEXT,
+            selectbackground=ACCENT_DARK,
+            selectforeground="#ffffff",
+            font=(self.base_family, 10),
+            cursor="arrow",
+        )
+        self.review_text.grid(row=6, column=0, sticky="nsew", pady=(8, 0))
+        self.review_text.tag_configure("head", foreground=MUTED, font=(self.base_family, 9, "bold"))
+        for label, (_mark, colour) in MOVE_MARKS.items():
+            self.review_text.tag_configure(f"mark_{label}", foreground=colour)
+        self.review_text.bind("<Button-1>", self._on_review_click)
+        self.review_text.bind("<Motion>", self._on_review_motion)
+
+    def _build_footer(self, panel: tk.Frame, row: int) -> None:
+        footer = ttk.Frame(panel)
+        footer.grid(row=row, column=0, sticky="ew", pady=(10, 0))
+        footer.columnconfigure(0, weight=1)
+        footer.columnconfigure(1, weight=1)
+        ttk.Button(footer, text="Save PGN", command=self.save_pgn).grid(row=0, column=0, sticky="ew")
+        ttk.Button(footer, text="Copy FEN", command=self.copy_fen).grid(
             row=0, column=1, sticky="ew", padx=(6, 0)
         )
 
     def _fit_board(self, event: tk.Event) -> None:
-        """Keep the board square, centred in the space that is left."""
-        size = max(200, min(event.width, event.height))
-        self.board_view.place_configure(x=0, y=max(0, (event.height - size) // 2), width=size, height=size)
+        """Keep the board square, centred, with the bar on its left."""
+        bar_width, gap = 26, 10
+        size = int(max(220, min(event.width - bar_width - gap, event.height)))
+        x = max(0, (event.width - (size + bar_width + gap)) // 2)
+        y = max(0, (event.height - size) // 2)
+        self.eval_bar.place_configure(x=x, y=y, width=bar_width, height=size)
+        self.board_view.place_configure(x=x + bar_width + gap, y=y, width=size, height=size)
 
     def _choose_default_engine(self) -> None:
         if not self.specs:
@@ -539,6 +421,7 @@ class ChessApp:
                 self.service.select(spec)
                 self.connected_name = ""
                 self.detail_var.set(f"Starting {spec.label.strip()}...")
+                self._refresh_engine_bar()
                 break
 
     def _on_level_change(self, _event=None) -> None:
@@ -566,6 +449,7 @@ class ChessApp:
         self.service.select(match)
         self.connected_name = ""
         self.detail_var.set(f"Starting {match.label.strip()}...")
+        self._refresh_engine_bar()
 
     # -- game flow ----------------------------------------------------
     def new_game(self) -> None:
@@ -578,6 +462,14 @@ class ChessApp:
         self.last_move = None
         self.start_date = datetime.date.today().strftime("%Y.%m.%d")
         self.error_shown = False
+        self.view_ply = None
+        self.live_token = 0
+        self.score_cp = None
+        self.score_mate = None
+        self.score_line = ""
+        self.score_depth = None
+        self.score_nodes = None
+        self._reset_review()
         self.board_view.flipped = self.human_color == chess.BLACK
         self._refresh()
         self._maybe_engine_move()
@@ -603,13 +495,23 @@ class ChessApp:
         self.selected = None
         self.targets = set()
         self.last_move = self.board.peek() if self.board.move_stack else None
+        self.view_ply = None
+        for ply in list(self.review_moves):
+            if ply >= len(self.board.move_stack):
+                del self.review_moves[ply]
         self._refresh()
+        self._request_live_eval()
 
     def _human_to_move(self) -> bool:
         return not self.engine_enabled or self.board.turn == self.human_color
 
     def _locked(self) -> bool:
-        return self.board.is_game_over() or self.engine_thinking
+        return (
+            self.board.is_game_over()
+            or self.engine_thinking
+            or self.view_ply is not None
+            or self.review_running
+        )
 
     def handle_click(self, square: chess.Square) -> None:
         if self._locked():
@@ -666,13 +568,15 @@ class ChessApp:
         self.last_move = move
         self.selected = None
         self.targets = set()
-        self._refresh()
+        self.view_ply = None
+        self._refresh(animate=move)
         self._maybe_engine_move()
 
     def _maybe_engine_move(self) -> None:
-        if not self.engine_enabled or self.spec is None:
+        if not self.engine_enabled or self.spec is None or self.review_running:
             return
         if self.board.turn == self.human_color or self.board.is_game_over():
+            self._request_live_eval()
             return
         self.token += 1
         self.pending_token = self.token
@@ -681,14 +585,16 @@ class ChessApp:
         self._refresh()
 
     def _ask_promotion(self):
-        dialog = tk.Toplevel(self.root)
+        dialog = tk.Toplevel(self.root, bg=CARD_BG)
         dialog.title("Promote")
         dialog.transient(self.root)
         dialog.resizable(False, False)
         chosen: list[int | None] = [None]
-        ttk.Label(dialog, text="Choose a piece").pack(padx=18, pady=(14, 4))
-        row = ttk.Frame(dialog)
-        row.pack(padx=18, pady=(0, 16))
+        tk.Label(
+            dialog, text="Choose a piece", bg=CARD_BG, fg=TEXT, font=(self.base_family, 11, "bold")
+        ).pack(padx=20, pady=(16, 6))
+        row = tk.Frame(dialog, bg=CARD_BG)
+        row.pack(padx=20, pady=(0, 18))
         font = tkfont.Font(dialog, family=self.board_view.family, size=26)
         for piece, name in (
             (chess.QUEEN, "Queen"),
@@ -701,12 +607,19 @@ class ChessApp:
                 text=PIECE_GLYPHS[piece],
                 font=font,
                 width=3,
-                relief="groove",
-                bd=1,
+                bg=FIELD_BG,
+                fg=TEXT,
+                activebackground=ACCENT_DARK,
+                activeforeground="#ffffff",
+                relief="flat",
+                bd=0,
+                highlightthickness=0,
                 command=lambda value=piece: (chosen.__setitem__(0, value), dialog.destroy()),
             )
             button.pack(side="left", padx=3)
-            button.bind("<Enter>", lambda _event, b=button, n=name: b.configure(relief="ridge"))
+            button.bind("<Enter>", lambda _event, b=button: b.configure(bg="#3f4b58"))
+            button.bind("<Leave>", lambda _event, b=button: b.configure(bg=FIELD_BG))
+            button.configure(takefocus=True)
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
         dialog.grab_set()
         dialog.focus_set()
@@ -721,7 +634,7 @@ class ChessApp:
                 self._handle_event(event)
         except queue.Empty:
             pass
-        self.root.after(70, self._poll_engine)
+        self.root.after(40, self._poll_engine)
 
     def _handle_event(self, event: tuple) -> None:
         kind = event[0]
@@ -730,6 +643,7 @@ class ChessApp:
             if self.spec is not None and key == self.spec.key:
                 self.connected_name = name
                 self.detail_var.set(name)
+                self._refresh_engine_bar()
             return
         if kind == "error":
             _, title, message = event
@@ -737,6 +651,7 @@ class ChessApp:
             self.pending_token = None
             self.detail_var.set(f"{title}: {message}")
             self._update_status()
+            self._refresh_engine_bar()
             if not self.error_shown:
                 self.error_shown = True
                 try:
@@ -747,18 +662,17 @@ class ChessApp:
                     pass
             return
         if kind == "info":
-            _, token, depth, nodes, centipawns, mate = event
+            _, token, depth, nodes, centipawns, mate, line = event
             if token != self.pending_token:
                 return
-            parts = []
-            if depth:
-                parts.append(f"depth {depth}")
-            if nodes:
-                parts.append(f"{nodes / 1000:.0f}k nodes")
-            text = _score_text(centipawns, mate)
-            if text:
-                parts.append(text)
-            self.eval_var.set("  ".join(parts))
+            self.score_depth = depth
+            self.score_nodes = nodes
+            if centipawns is not None or mate is not None:
+                self.score_cp, self.score_mate = centipawns, mate
+                self.score_line = line
+            self._refresh_engine_bar()
+            if self.view_ply is None:
+                self.eval_bar.set_position(self.score_cp, self.score_mate)
             return
         if kind == "move":
             _, token, move = event
@@ -771,17 +685,385 @@ class ChessApp:
                 self._refresh()
                 return
             self._apply(move)
+            return
+        if kind == "eval":
+            _, token, centipawns, mate, line = event
+            if self.review_running and self.review is not None and token == self.review["token"]:
+                self._on_review_eval(centipawns, mate, line)
+                return
+            if token == self.live_token:
+                if centipawns is None and mate is None:
+                    self._refresh_engine_bar()
+                    return
+                self.score_cp, self.score_mate = centipawns, mate
+                self.score_line = line
+                self.score_depth = None
+                self.score_nodes = None
+                self._refresh_engine_bar()
+                if self.view_ply is None:
+                    self.eval_bar.set_position(self.score_cp, self.score_mate)
+            return
 
-    # -- display ------------------------------------------------------
-    def _refresh(self) -> None:
-        checked_king = self.board.king(self.board.turn) if self.board.is_check() else None
+    def _request_live_eval(self) -> None:
+        if self.spec is None or self.review_running or self.engine_thinking:
+            return
+        if self.board.is_game_over():
+            return
+        self._eval_counter += 1
+        self.live_token = self._eval_counter
+        self.service.evaluate(self.board, self.live_token, LIVE_SECONDS, LIVE_DEPTH, 20)
+
+    # -- game review ---------------------------------------------------
+    def start_review(self) -> None:
+        if self.spec is None:
+            messagebox.showinfo("No engine", "Add an engine before you review a game.", parent=self.root)
+            return
+        if self.review_running:
+            return
+        if self.engine_thinking:
+            self.detail_var.set("Wait until the engine has moved, then review.")
+            return
+        if len(self.board.move_stack) < 2:
+            self.detail_var.set("Play at least two moves before you review the game.")
+            return
+
+        positions = [chess.Board()]
+        board = chess.Board()
+        for move in self.board.move_stack:
+            board.push(move)
+            positions.append(board.copy(stack=False))
+
+        self._eval_counter += 1
+        self.review = {
+            "positions": positions,
+            "scores": {},
+            "lines": {},
+            "next": 0,
+            "total": len(positions),
+            "token": self._eval_counter,
+        }
+        self.review_positions = positions
+        self.review_running = True
+        self.view_ply = None
+        self.review_moves = {}
+        self.review_button.state(["disabled"])
+        self.review_progress.configure(maximum=len(positions), value=0)
+        self.accuracy_var.set("Working...")
+        self.counts_var.set(f"0 of {len(positions)} positions done.")
+        self._clear_text(self.review_text)
+        self.notebook.select(self.review_tab)
+        self._update_moves()
+        self._refresh()
+        self._request_review_position()
+
+    def _request_review_position(self) -> None:
+        review = self.review
+        if review is None or not review["running"]:
+            return
+        index = review["next"]
+        if index >= review["total"]:
+            self._finish_review()
+            return
+        self._eval_counter += 1
+        review["token"] = self._eval_counter
+        self.service.evaluate(
+            review["positions"][index], review["token"], REVIEW_SECONDS, REVIEW_DEPTH, 20
+        )
+
+    def _on_review_eval(self, centipawns, mate, line: str) -> None:
+        review = self.review
+        if review is None:
+            return
+        index = review["next"]
+        if centipawns is not None or mate is not None:
+            review["scores"][index] = (centipawns, mate)
+            review["lines"][index] = line
+        review["next"] += 1
+        self.review_progress.configure(value=review["next"])
+        self.counts_var.set(f"{review['next']} of {review['total']} positions done.")
+        if review["next"] >= review["total"]:
+            self._finish_review()
+            return
+        self.root.after(1, self._request_review_position)
+
+    def _finish_review(self) -> None:
+        review = self.review
+        self.review_running = False
+        self.review_button.state(["!disabled"])
+        if review is None:
+            return
+        scores = review["scores"]
+        lines = review["lines"]
+        positions = review["positions"]
+        moves: dict[int, dict] = {}
+        counts = {
+            chess.WHITE: {"Inaccuracy": 0, "Mistake": 0, "Blunder": 0},
+            chess.BLACK: {"Inaccuracy": 0, "Mistake": 0, "Blunder": 0},
+        }
+        accuracy = {chess.WHITE: [], chess.BLACK: []}
+
+        for index, move in enumerate(self.board.move_stack):
+            before = scores.get(index)
+            after = scores.get(index + 1)
+            if before is None or after is None:
+                continue
+            mover = positions[index].turn
+            before_value = _pov_value(before[0], before[1], mover)
+            after_value = _pov_value(after[0], after[1], mover)
+            loss = max(0.0, before_value - after_value)
+            best = self._best_move(index)
+            label = _classify(loss, best, move)
+            accuracy[mover].append(_move_accuracy(before_value, after_value))
+            if label in counts[mover]:
+                counts[mover][label] += 1
+            moves[index] = {
+                "label": label,
+                "loss": loss,
+                "line": lines.get(index, ""),
+                "best": best,
+                "mover": mover,
+            }
+
+        self.review_moves = moves
+        if not moves:
+            self.accuracy_var.set("No review.")
+            self.counts_var.set("The engine did not answer. Try again.")
+            self._update_moves()
+            self._refresh()
+            return
+
+        white = accuracy[chess.WHITE]
+        black = accuracy[chess.BLACK]
+        white_accuracy = sum(white) / len(white) if white else 0.0
+        black_accuracy = sum(black) / len(black) if black else 0.0
+        self.accuracy_var.set(
+            f"White {white_accuracy:.0f}%    Black {black_accuracy:.0f}% accuracy"
+        )
+        self.counts_var.set(self._counts_text(counts, len(moves)))
+
+        self._fill_review_text()
+        self._update_moves()
+        self._refresh()
+        self.detail_var.set("Review ready. Click a move to see it.")
+
+    def _best_move(self, index: int) -> "chess.Move | None":
+        review = self.review
+        if review is None:
+            return None
+        line = review["lines"].get(index, "")
+        if not line:
+            return None
+        positions = review["positions"]
+        if index >= len(positions):
+            return None
+        board = positions[index]
+        try:
+            return board.parse_san(line.split()[0])
+        except (ValueError, AssertionError):
+            return None
+
+    @staticmethod
+    def _counts_text(counts: dict, total: int) -> str:
+        parts = []
+        for colour, name in ((chess.WHITE, "White"), (chess.BLACK, "Black")):
+            found = counts[colour]
+            parts.append(
+                f"{name}: {found['Blunder']} blunders, {found['Mistake']} mistakes, "
+                f"{found['Inaccuracy']} inaccuracies"
+            )
+        return "\n".join(parts) + f"\n{total} moves checked."
+
+    def _fill_review_text(self) -> None:
+        text = self.review_text
+        self._clear_text(text)
+        text.configure(state="normal")
+        text.insert("end", "KEY MOMENTS\n", ("head",))
+        weak = [
+            index
+            for index, info in sorted(self.review_moves.items())
+            if info["label"] in ("Inaccuracy", "Mistake", "Blunder")
+        ]
+        if not weak:
+            text.insert("end", "The engine found no weak move.\n")
+        for index in weak:
+            info = self.review_moves[index]
+            san = self._san_of(index)
+            _mark, colour = MOVE_MARKS[info["label"]]
+            if info["mover"] == chess.WHITE:
+                prefix = f"{index // 2 + 1}. "
+            else:
+                prefix = f"{index // 2 + 1}... "
+            tags = [f"ply_{index + 1}", f"mark_{info['label']}"]
+            text.insert("end", f"{prefix}{san}", tags)
+            text.insert(
+                "end",
+                f"  {info['label'].lower()} ({info['loss'] / 100:.2f} pawns)\n",
+                ("muted",),
+            )
+        text.tag_configure("muted", foreground=MUTED)
+        text.configure(state="disabled")
+
+    def _san_of(self, index: int) -> str:
+        replay = chess.Board()
+        for position, move in enumerate(self.board.move_stack[: index + 1]):
+            try:
+                san = replay.san(move)
+            except ValueError:
+                san = move.uci()
+            replay.push(move)
+            if position == index:
+                return san
+        return ""
+
+    def _reset_review(self) -> None:
+        self.review = None
+        self.review_running = False
+        self.review_moves = {}
+        self.review_positions = []
+        self.view_ply = None
+        if not hasattr(self, "review_progress"):
+            return
+        self.review_progress.configure(maximum=1, value=0)
+        self.review_button.state(["!disabled"])
+        self.accuracy_var.set("No review yet.")
+        self.counts_var.set("Press Review game to check the moves.")
+        self._clear_text(self.review_text)
+
+    @staticmethod
+    def _clear_text(widget: tk.Text) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.configure(state="disabled")
+
+    # -- browsing the game ---------------------------------------------
+    def step(self, delta: int) -> None:
+        total = len(self.board.move_stack)
+        current = total if self.view_ply is None else self.view_ply
+        self.go_to_ply(current + delta)
+
+    def go_live(self) -> None:
+        self.go_to_ply(len(self.board.move_stack))
+
+    def go_to_ply(self, ply: int) -> None:
+        total = len(self.board.move_stack)
+        ply = max(0, min(int(ply), total))
+        self.view_ply = None if ply >= total else ply
+        self.live_button.state(["!disabled"] if self.view_ply is not None else ["disabled"])
+        self._refresh()
+
+    def _shown_board(self) -> chess.Board:
+        if self.view_ply is None:
+            return self.board
+        board = chess.Board()
+        for move in self.board.move_stack[: self.view_ply]:
+            board.push(move)
+        return board
+
+    def _shown_last_move(self) -> "chess.Move | None":
+        if self.view_ply is None:
+            return self.last_move
+        if self.view_ply == 0:
+            return None
+        return self.board.move_stack[self.view_ply - 1]
+
+    def _shown_score(self) -> tuple[int | None, int | None] | None:
+        if self.view_ply is None:
+            if self.score_cp is None and self.score_mate is None:
+                return None
+            return self.score_cp, self.score_mate
+        if self.review is None:
+            return None
+        return self.review["scores"].get(self.view_ply)
+
+    def _on_moves_click(self, event: tk.Event) -> None:
+        index = self.moves_text.index(f"@{event.x},{event.y}")
+        for tag in self.moves_text.tag_names(index):
+            if tag.startswith("ply_"):
+                self.go_to_ply(int(tag[4:]))
+                return
+
+    def _on_moves_motion(self, event: tk.Event) -> None:
+        index = self.moves_text.index(f"@{event.x},{event.y}")
+        over = any(tag.startswith("ply_") for tag in self.moves_text.tag_names(index))
+        self.moves_text.configure(cursor="hand2" if over else "arrow")
+
+    def _on_review_click(self, event: tk.Event) -> None:
+        index = self.review_text.index(f"@{event.x},{event.y}")
+        for tag in self.review_text.tag_names(index):
+            if tag.startswith("ply_"):
+                self.go_to_ply(int(tag[4:]))
+                return
+
+    def _on_review_motion(self, event: tk.Event) -> None:
+        index = self.review_text.index(f"@{event.x},{event.y}")
+        over = any(tag.startswith("ply_") for tag in self.review_text.tag_names(index))
+        self.review_text.configure(cursor="hand2" if over else "arrow")
+
+    # -- display --------------------------------------------------------
+    def _refresh(self, animate: "chess.Move | None" = None) -> None:
+        board = self._shown_board()
+        checked_king = board.king(board.turn) if board.is_check() else None
         self.board_view.set_position(
-            self.board, self.selected, self.targets, self.last_move, checked_king
+            board,
+            self.selected if self.view_ply is None else None,
+            self.targets if self.view_ply is None else set(),
+            self._shown_last_move(),
+            checked_king,
+            animate if self.view_ply is None else None,
         )
         self._update_moves()
         self._update_status()
+        score = self._shown_score()
+        if score is None:
+            self.eval_bar.set_neutral()
+        else:
+            self.eval_bar.set_position(score[0], score[1])
+        self._refresh_engine_bar()
+
+    def _refresh_engine_bar(self) -> None:
+        name = self.connected_name or (self.spec.label.strip() if self.spec else "No engine")
+        self.engine_name_var.set(name)
+        score = self._shown_score()
+        self.engine_score_var.set("" if score is None else _score_text(score[0], score[1]))
+
+        parts = []
+        if self.review_running:
+            parts.append("checking the game")
+        elif self.engine_thinking:
+            parts.append("thinking")
+        elif self.view_ply is not None:
+            parts.append(f"move {self.view_ply}")
+        else:
+            parts.append("ready")
+        if self.view_ply is None:
+            if self.score_depth:
+                parts.append(f"depth {self.score_depth}")
+            if self.score_nodes:
+                parts.append(f"{self.score_nodes / 1000:.0f}k nodes")
+        self.engine_info_var.set("  \u00b7  ".join(parts))
+
+        line = ""
+        if self.review is not None and self.view_ply is not None:
+            line = self.review["lines"].get(self.view_ply, "")
+        elif self.view_ply is None:
+            line = self.score_line
+        self.engine_line_var.set(line)
 
     def _update_status(self) -> None:
+        if self.view_ply is not None:
+            total = len(self.board.move_stack)
+            if self.view_ply == 0:
+                self.status_var.set("Start position")
+            else:
+                san = self._san_of(self.view_ply - 1)
+                info = self.review_moves.get(self.view_ply - 1)
+                text = f"Move {self.view_ply} of {total}: {san}"
+                if info is not None:
+                    text += f"  ({info['label']})"
+                self.status_var.set(text)
+            self.detail_var.set("Use the arrow keys to step. Press Esc for the live game.")
+            return
+
         board = self.board
         if board.is_checkmate():
             winner = "Black" if board.turn == chess.WHITE else "White"
@@ -804,25 +1086,46 @@ class ChessApp:
                 self.status_var.set(self.status_var.get() + " Check!")
 
     def _update_moves(self) -> None:
-        pairs: list[str] = []
+        text = self.moves_text
         replay = chess.Board()
+        moves: list[tuple[int, int, str]] = []
         for index, move in enumerate(self.board.move_stack):
+            mover = replay.turn
             try:
                 san = replay.san(move)
             except ValueError:
                 san = move.uci()
             replay.push(move)
-            if index % 2 == 0:
-                pairs.append(f"{index // 2 + 1}. {san}")
-            else:
-                pairs[-1] += f" {san}"
-        self.moves_text.configure(state="normal")
-        self.moves_text.delete("1.0", "end")
-        self.moves_text.insert("1.0", "\n".join(pairs))
-        self.moves_text.configure(state="disabled")
-        self.moves_text.see("end")
+            moves.append((index, mover, san))
 
-    # -- files and clipboard ------------------------------------------
+        text.configure(state="normal")
+        text.delete("1.0", "end")
+        text.insert("end", "Start position\n", ("start", "ply_0"))
+        for index in range(0, len(moves), 2):
+            number = index // 2 + 1
+            text.insert("end", f"{number:>3}. ", ("num",))
+            self._insert_move(text, moves[index])
+            text.insert("end", "   ")
+            if index + 1 < len(moves):
+                self._insert_move(text, moves[index + 1])
+            text.insert("end", "\n")
+        text.configure(state="disabled")
+        text.see("end")
+
+    def _insert_move(self, text: tk.Text, item: tuple[int, int, str]) -> None:
+        index, _mover, san = item
+        tags = ["move", f"ply_{index + 1}"]
+        if self.view_ply is not None and self.view_ply == index + 1:
+            tags.append("current")
+        text.insert("end", f"{san:<7}", tuple(tags))
+        info = self.review_moves.get(index)
+        if info is None:
+            text.insert("end", "   ")
+        else:
+            mark, _colour = MOVE_MARKS[info["label"]]
+            text.insert("end", f"{mark:<3}", (f"mark_{info['label']}",))
+
+    # -- files and clipboard -------------------------------------------
     def save_pgn(self) -> None:
         game = chess.pgn.Game()
         engine_name = self.connected_name or (self.spec.label.strip() if self.spec else "Engine")
@@ -873,11 +1176,9 @@ def run(smoke_test: bool = False) -> None:
     """Open the window and run the program."""
     root = tk.Tk(className="SimpleChess")
     root.title(f"{paths.APP_NAME} {__version__}")
-    root.minsize(860, 620)
-    root.geometry("960x680")
-    style = ttk.Style(root)
-    if "clam" in style.theme_names():
-        style.theme_use("clam")
+    root.minsize(1000, 700)
+    root.geometry("1120x780")
+    _theme(root)
     icon_path = paths.package_path("assets", "simple-chess.png")
     if icon_path.is_file():
         try:
