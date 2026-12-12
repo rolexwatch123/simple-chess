@@ -46,6 +46,10 @@ lichess.org, so the opponent can be the Lichess computer or any player.
 3. Paste the token into the window and press **Connect**.
 4. Choose the opponent, the level and the clock, then press **Start game**.
 
+The program brings its own list of trusted certificates (the certifi package). The
+`ca-certificates` package of the system is not needed. If a proxy replaces the
+certificates, point `SSL_CERT_FILE` to the certificate file of the proxy.
+
 The program keeps the token in `~/.config/simple-chess/lichess_token`. Only your user
 account can read that file. With **Any player**, the program opens the challenge page in
 your browser, and the game starts when a player joins.
@@ -58,6 +62,16 @@ The Online tab also has **Best move (research only)**. It shows the engine move 
 position on the board. You can turn it on during a game, but Lichess forbids engine help
 in a running game. The window shows a warning. If you ignore the warning, Lichess can
 close your account.
+
+If the window says that it cannot reach Lichess, test the connection:
+
+```bash
+./SimpleChess-*.AppImage --check-network
+```
+
+It prints the CA file and `OK Lichess is reachable.` when HTTPS works. A
+`certificate check` message means that the certificates are not trusted. Install the
+`ca-certificates` package, or set `SSL_CERT_FILE` as above.
 
 Chess.com does not offer a public API to play games. Its API only reads public data, so
 the window cannot send moves to Chess.com. The **Online** tab has a button that opens
@@ -153,6 +167,7 @@ Other command line options:
 
 ```bash
 python3 run.py --check-engines   # test every engine
+python3 run.py --check-network   # test the HTTPS connection to Lichess
 python3 run.py --uci             # speak UCI, used by the built-in engine
 python3 run.py --version
 ```
@@ -163,8 +178,8 @@ python3 run.py --version
 an artifact. To publish a release, push a tag:
 
 ```bash
-git tag v1.4.0
-git push origin v1.4.0
+git tag v1.4.1
+git push origin v1.4.1
 ```
 
 The workflow then builds the file and attaches it to the GitHub release. The test step
@@ -206,7 +221,7 @@ packaging/
 .github/workflows/build-appimage.yml
 .github/workflows/docker-image.yml
 Dockerfile           the container image
-run.py               start from a source checkout
+run.py               start a source checkout
 ```
 
 ## License
