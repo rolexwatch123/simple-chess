@@ -39,33 +39,45 @@ def wait_for(root, condition, seconds: float) -> bool:
     return False
 
 
+def stage(text: str) -> None:
+    print(f"step: {text}", flush=True)
+
+
 def main() -> int:
+    stage("open the window")
     root = gui.tk.Tk()
     gui._theme(root)
     app = gui.ChessApp(root)
     pump(root, 1.2)
+    print("engines:", [spec.label for spec in app.specs], flush=True)
 
-    # Play a short game and check the animation.
+    stage("play six moves")
     for san in ("e4", "e5", "Nf3", "Nc6", "Bb5", "Nf6"):
         app.board.push_san(san)
     app.last_move = app.board.peek()
     app._refresh(animate=app.last_move)
     pump(root, 0.6)
+    print(
+        "board width:", app.board_view.winfo_width(),
+        "bar width:", app.eval_bar.winfo_width(),
+        flush=True,
+    )
     assert app.board_view.winfo_width() > 200, "the board is too small"
     assert app.eval_bar.winfo_width() > 4, "the evaluation bar is missing"
 
-    # Review every move.
+    stage("review the game")
     app.start_review()
     if not wait_for(root, lambda: not app.review_running, 180):
         print("FAIL: the review did not finish")
         return 1
+    print("accuracy:", app.accuracy_var.get(), flush=True)
+    print("labels:", [app.review_moves[i]["label"] for i in sorted(app.review_moves)], flush=True)
     assert app.review_moves, "no move was reviewed"
     for index, info in app.review_moves.items():
         assert info["label"] in gui.MOVE_MARKS, (index, info["label"])
     assert app.accuracy_var.get().startswith("White"), app.accuracy_var.get()
-    print("review:", app.accuracy_var.get().replace("\n", " "), "-", len(app.review_moves), "moves")
 
-    # Step through the game and come back.
+    stage("step through the game")
     app.go_to_ply(3)
     pump(root, 0.2)
     assert app.view_ply == 3, app.view_ply
@@ -73,7 +85,7 @@ def main() -> int:
     pump(root, 0.2)
     assert app.view_ply is None, app.view_ply
 
-    # Let the engine play one move as white.
+    stage("let the engine move")
     app.human_color = chess.BLACK
     app.new_game()
     if not wait_for(root, lambda: bool(app.board.move_stack), 120):
@@ -87,4 +99,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        status = main()
+    except BaseException:  # noqa: BLE001 - the build log must show what broke
+        import traceback
+
+        for line in traceback.format_exc().splitlines()[-14:]:
+            print(f"::error title=ui_check::{line}", flush=True)
+        raise
+    raise SystemExit(status)
