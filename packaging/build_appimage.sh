@@ -80,6 +80,7 @@ rm -rf "$BUILD/pyinstaller"
     --windowed \
     --name "$APP_ID" \
     --add-data "$ROOT/simple_chess/assets/simple-chess.png:assets" \
+    --collect-data "certifi" \
     --distpath "$BUILD/pyinstaller/dist" \
     --workpath "$BUILD/pyinstaller/work" \
     --specpath "$BUILD/pyinstaller" \

@@ -15,6 +15,7 @@ Usage:
   simple-chess                 open the chess board
   simple-chess --smoke-test    open the window, then close it again
   simple-chess --check-engines test every engine and print the result
+  simple-chess --check-network test the HTTPS connection to Lichess
   simple-chess --uci           speak the UCI protocol (used by the built-in engine)
   simple-chess --version       print the version
 """
@@ -53,6 +54,21 @@ def check_engines() -> int:
     return 1 if failures else 0
 
 
+def check_network() -> int:
+    """Check that the program can reach Lichess over HTTPS."""
+    from . import lichess
+
+    print(f"{paths.APP_NAME} {__version__}")
+    print(f"CA file: {lichess.ca_description()}")
+    try:
+        lichess.check_connection()
+    except lichess.LichessError as exc:
+        print(f"FAIL {exc}")
+        return 1
+    print("OK Lichess is reachable.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if "--help" in args or "-h" in args:
@@ -63,6 +79,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if "--check-engines" in args:
         return check_engines()
+    if "--check-network" in args:
+        return check_network()
     if "--uci" in args:
         from . import mini_engine
 
