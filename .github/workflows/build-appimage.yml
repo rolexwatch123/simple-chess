@@ -51,6 +51,11 @@ jobs:
           ./dist/SimpleChess-*.AppImage --check-engines
           timeout 60 xvfb-run -a ./dist/SimpleChess-*.AppImage --smoke-test
 
+      - name: Test the Lichess client
+        run: |
+          set -eux
+          .venv/bin/python packaging/online_check.py
+
       - name: Test the board, the animation and the review
         run: |
           set -eux

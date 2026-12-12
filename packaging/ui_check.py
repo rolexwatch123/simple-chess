@@ -3,7 +3,7 @@
 
 The build workflow runs this file on a virtual screen, because a window needs a
 display.  It checks the board drawing, the piece animation, the cheat, the game
-review and one engine move.  Run it from the source folder:
+review, one engine move and one game on Lichess.  Run it from the source folder:
 
     xvfb-run -a python3 packaging/ui_check.py
 """
@@ -17,9 +17,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "packaging"))
 
 import chess  # noqa: E402
 
+from fake_lichess import FakeLichess  # noqa: E402
 from simple_chess import gui  # noqa: E402
 
 
@@ -120,6 +122,55 @@ def main() -> int:
         print("FAIL: the engine did not move")
         return 1
     pump(root, 0.4)
+
+    stage("play online against a fake Lichess server")
+    with FakeLichess() as server:
+        app.lichess_base = server.base
+        app.online_token_var.set(server.state.token)
+        app.connect_online()
+        if not wait_for(root, lambda: bool(app.online_user), 15):
+            print("FAIL: the Lichess account did not connect")
+            return 1
+        assert app.online_user == "Tester", app.online_user
+        app.start_online_game()
+        if not wait_for(root, lambda: bool(app.online_game), 15):
+            print("FAIL: the online game did not start")
+            return 1
+        if not wait_for(root, lambda: app.online_game.get("color") == chess.WHITE, 15):
+            print("FAIL: the colour of the online game did not arrive")
+            return 1
+        pump(root, 0.3)
+        print("online:", app.online_status_var.get(), flush=True)
+        assert app.engine_enabled is False, "the engine is on in an online game"
+        assert app.explain_check.instate(["disabled"]), "the cheat is open in an online game"
+
+        app.handle_click(chess.E2)
+        app.handle_click(chess.E4)
+        if not wait_for(root, lambda: len(app.board.move_stack) == 2, 15):
+            print("FAIL: the online game did not show the moves")
+            return 1
+        print("online moves:", [move.uci() for move in app.board.move_stack], flush=True)
+        assert [move.uci() for move in app.board.move_stack] == ["e2e4", "e7e5"]
+        assert server.state.moves[:1] == ["e2e4"], server.state.moves
+
+        old_ask = gui.messagebox.askyesno
+        gui.messagebox.askyesno = lambda *args, **kwargs: True
+        try:
+            app.resign_online_game()
+        finally:
+            gui.messagebox.askyesno = old_ask
+        if not wait_for(root, lambda: not app.online_game.get("running"), 15):
+            print("FAIL: the online game did not end")
+            return 1
+        print("online result:", app.online_status_var.get(), flush=True)
+        assert "win" in app.online_status_var.get().lower(), app.online_status_var.get()
+        assert server.state.resigned is True
+
+    stage("back to a local game")
+    app.online_game = None
+    app.human_color = chess.WHITE
+    app.new_game(force=True)
+    pump(root, 0.3)
 
     print("UI OK")
     app.on_close()
