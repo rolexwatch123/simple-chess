@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import os
+import ssl
 import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.error import URLError
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -52,7 +54,36 @@ def open_game(server, client) -> object:
     return stream
 
 
+def check_tls() -> None:
+    """Check the CA file and the sentence for a certificate problem."""
+    step("use a strict TLS context with the CA file of the program")
+    context = lichess.ssl_context()
+    print("ca file:", lichess.ca_description(), flush=True)
+    assert context.verify_mode == ssl.CERT_REQUIRED, context.verify_mode
+    assert context.check_hostname is True
+    bundle = lichess.ca_bundle()
+    if bundle is not None:
+        assert Path(bundle).is_file(), bundle
+
+    failure = ssl.SSLCertVerificationError(1, "certificate verify failed")
+    message = str(lichess._network_error(URLError(failure)))
+    print("tls message:", message, flush=True)
+    assert "ca-certificates" in message, message
+    assert "SSL_CERT_FILE" in message, message
+
+    outage = str(lichess._network_error(URLError("timed out")))
+    print("timeout message:", outage, flush=True)
+    assert "time" in outage, outage
+
+    if os.environ.get("SIMPLE_CHESS_LIVE_CHECK"):
+        step("reach lichess.org with the real certificate")
+        lichess.check_connection()
+        print("lichess.org OK", flush=True)
+
+
 def main() -> int:
+    check_tls()
+
     step("read the account and reject a bad token")
     with FakeLichess() as server:
         client = lichess.LichessClient("test-token", base=server.base)

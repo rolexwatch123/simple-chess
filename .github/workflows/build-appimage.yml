@@ -49,9 +49,13 @@ jobs:
           export APPIMAGE_EXTRACT_AND_RUN=1
           ./dist/SimpleChess-*.AppImage --version
           ./dist/SimpleChess-*.AppImage --check-engines
+          ./dist/SimpleChess-*.AppImage --check-network | tee /tmp/network.txt
+          grep -q cacert.pem /tmp/network.txt
           timeout 60 xvfb-run -a ./dist/SimpleChess-*.AppImage --smoke-test
 
       - name: Test the Lichess client
+        env:
+          SIMPLE_CHESS_LIVE_CHECK: "1"
         run: |
           set -eux
           .venv/bin/python packaging/online_check.py
