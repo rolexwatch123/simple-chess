@@ -10,6 +10,7 @@ review and one engine move.  Run it from the source folder:
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -78,6 +79,13 @@ def main() -> int:
     pump(root, 0.2)
     print("explain:", app.explain_text_var.get(), flush=True)
     assert app.explain_text_var.get(), "the explainer said nothing"
+    shot = ROOT / "dist" / "gui-cheat.png"
+    try:
+        shot.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["import", "-window", "root", str(shot)], check=False, timeout=30)
+        print("picture:", shot, shot.exists(), flush=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print("no picture:", exc, flush=True)
     app.cheat_var.set(False)
     app._on_cheat_change()
     pump(root, 0.2)

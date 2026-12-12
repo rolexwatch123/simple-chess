@@ -84,6 +84,13 @@ jobs:
           path: dist/gui.png
           if-no-files-found: error
 
+      - name: Keep the picture of the cheat
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-cheat
+          path: dist/gui-cheat.png
+          if-no-files-found: warn
+
       - name: Publish the release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
