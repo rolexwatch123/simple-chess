@@ -23,7 +23,7 @@ RUN apt-get update \
 # The program runs from its own virtual environment.
 RUN python3 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:${PATH}"
-RUN pip install --no-cache-dir "chess>=2.0,<3"
+RUN pip install --no-cache-dir "chess>=2.0,<3" "certifi>=2024.2.2"
 
 COPY run.py /opt/simple-chess/run.py
 COPY simple_chess /opt/simple-chess/simple_chess

@@ -1,6 +1,8 @@
 # Runtime
 # chess 2.0 needs Python 3.11. The build runner has Python 3.10, so it gets 1.11.
 chess>=1.11,<3
+# The CA certificates for HTTPS, so the AppImage does not depend on the system.
+certifi>=2024.2.2
 
 # Build only (PyInstaller turns the program into the AppImage)
 pyinstaller>=6.10,<7

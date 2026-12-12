@@ -18,6 +18,13 @@ also contains these third-party programs.
 - License: GNU General Public License version 3
 - Used for the chess rules, the PGN reader and writer, and the UCI engine protocol.
 
+## certifi
+
+- Project: https://github.com/certifi/python-certifi
+- License: Mozilla Public License 2.0
+- The list of trusted CA certificates for HTTPS. It is bundled so that the
+  certificate check does not depend on the files of the system.
+
 ## Python
 
 - Project: https://www.python.org
