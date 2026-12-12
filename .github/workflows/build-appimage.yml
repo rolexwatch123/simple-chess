@@ -62,18 +62,26 @@ jobs:
           export APPIMAGE_EXTRACT_AND_RUN=1
           xvfb-run -a --server-args="-screen 0 1280x900x24" bash -c '
             ./dist/SimpleChess-*.AppImage &
+            app=$!
             sleep 10
             import -window root dist/gui.png
-            pkill -f SimpleChess || true
+            kill "$app" || true
+            wait "$app" || true
           '
+          file dist/gui.png
 
       - name: Keep the AppImage as an artifact
         uses: actions/upload-artifact@v4
         with:
           name: SimpleChess-${{ steps.version.outputs.version }}-x86_64
-          path: |
-            dist/*.AppImage
-            dist/gui.png
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+      - name: Keep the picture of the window
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-window
+          path: dist/gui.png
           if-no-files-found: error
 
       - name: Publish the release
