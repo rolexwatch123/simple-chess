@@ -1,0 +1,125 @@
+# Simple Chess
+
+A small chess board for Linux, packaged as one AppImage file. The engines are inside the
+file, so it works on a new machine without extra steps.
+
+## What it does
+
+- Play against the computer, or two players on the same screen.
+- Two engines are included:
+  - **Stockfish 19** - a strong engine (GPL-3.0).
+  - **Buffy Mini** - a small engine written for this app. It always works, even if no
+    other engine file is found.
+- Six strength levels, from Beginner to Maximum.
+- Click a piece and then its target square. Drag and drop also works.
+- Legal moves are marked. The last move is highlighted. A check shows in red.
+- Promotion window, undo, flip board, and a move list with standard notation (SAN).
+- Save the game as PGN, or copy the FEN of the position.
+
+## Download and run
+
+1. Download `SimpleChess-<version>-x86_64.AppImage` from the
+   [releases page](../../releases/latest).
+2. Make it executable and start it:
+
+```bash
+chmod +x SimpleChess-*.AppImage
+./SimpleChess-*.AppImage
+```
+
+Some distributions, such as Ubuntu 24.04, do not install FUSE 2 by default. If the file
+does not start, run it with:
+
+```bash
+./SimpleChess-*.AppImage --appimage-extract-and-run
+```
+
+## Engines
+
+The AppImage contains Stockfish 19 in `usr/share/simple-chess/engines`. The program
+searches these folders, in this order:
+
+1. `$SIMPLE_CHESS_ENGINES` (set by the AppImage)
+2. `engines/` next to the program
+3. `usr/share/simple-chess/engines` inside the AppImage
+4. `~/.local/share/simple-chess/engines`
+
+To add an engine, copy the program file into the last folder, then press **Scan** in the
+window. Use only one file per engine, and make it executable:
+
+```bash
+mkdir -p ~/.local/share/simple-chess/engines
+cp ~/Downloads/stockfish ~/.local/share/simple-chess/engines/
+chmod +x ~/.local/share/simple-chess/engines/stockfish
+```
+
+Check which engines work, without opening a window:
+
+```bash
+./SimpleChess-*.AppImage --check-engines
+```
+
+## Build from source
+
+Requirements: Linux, Python 3.10 or newer, and the Tk bindings.
+
+```bash
+sudo apt install python3 python3-venv python3-tk libpython3.10
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+python3 run.py                       # start from the source folder
+bash packaging/build_appimage.sh     # build dist/SimpleChess-<version>-x86_64.AppImage
+```
+
+The build needs `curl`, `tar` and `sha256sum`. It downloads Stockfish and `appimagetool`
+from GitHub, checks their SHA-256 sums, then builds the file. The results are in `dist/`.
+The build also draws the icon (`packaging/make_icon.py`, needs pillow and the DejaVu
+font), because the icon is not stored in the repository.
+
+Other command line options:
+
+```bash
+python3 run.py --check-engines   # test every engine
+python3 run.py --uci             # speak UCI, used by the built-in engine
+python3 run.py --version
+```
+
+## GitHub Actions
+
+`.github/workflows/build-appimage.yml` builds the AppImage on every push and keeps it as
+an artifact. To publish a release, push a tag:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The workflow then builds the file and attaches it to the GitHub release. The test step
+runs the AppImage with `--check-engines` and opens the window under Xvfb.
+
+The build runs on `ubuntu-22.04`, so the AppImage uses an older glibc and runs on more
+distributions.
+
+## Project layout
+
+```
+simple_chess/
+  gui.py             board drawing, mouse input, window controls
+  engine_service.py  runs one engine in a worker thread
+  engines.py         finds the engine files
+  mini_engine.py     the built-in UCI engine
+  main.py            command line entry point
+  paths.py           file locations
+packaging/
+  AppRun             AppImage entry point
+  build_appimage.sh  build script
+  make_icon.py       redraws the icon (needs pillow)
+  simple-chess.*     desktop entry and icon
+.github/workflows/build-appimage.yml
+run.py               start from a source checkout
+```
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
