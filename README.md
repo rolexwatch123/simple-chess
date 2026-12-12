@@ -23,8 +23,9 @@ engines are inside, so it works on a new machine without extra steps.
 - Play real games on Lichess from the window: against the Lichess computer, or against
   any player. Add your own Lichess token once. Abort before the first move, resign after
   it.
-- Best move (research only) on the Online tab: it studies the position between games and
-  stays off in a running game.
+- A clock on the Online tab shows the time that both players have left.
+- Best move (research only) on the Online tab: it studies the position before, during and
+  after a game. A warning says that Lichess forbids engine help in a running game.
 - Chess.com has no public API for play. Its API only reads public data, so the window
   links to Chess.com and does not play a game there.
 - Game review: the engine checks every move and gives White and Black an accuracy score.
@@ -54,8 +55,9 @@ online game runs. Press **Abort** before the first move, or **Resign** after it,
 **New game** to play on this computer again.
 
 The Online tab also has **Best move (research only)**. It shows the engine move for the
-position on the board when no Lichess game runs. It stays off in a running game, because
-Lichess forbids engine help.
+position on the board. You can turn it on during a game, but Lichess forbids engine help
+in a running game. The window shows a warning. If you ignore the warning, Lichess can
+close your account.
 
 Chess.com does not offer a public API to play games. Its API only reads public data, so
 the window cannot send moves to Chess.com. The **Online** tab has a button that opens
@@ -161,16 +163,16 @@ python3 run.py --version
 an artifact. To publish a release, push a tag:
 
 ```bash
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.4.0
+git push origin v1.4.0
 ```
 
 The workflow then builds the file and attaches it to the GitHub release. The test step
 runs the AppImage with `--check-engines`, checks the Lichess client against a small fake
 server (`packaging/online_check.py`), opens the window under Xvfb, plays a short game,
-turns on the cheat and the explainer, reviews the game, and plays one online game against
-the fake server (`packaging/ui_check.py`). It also keeps a picture of the window in the
-artifact.
+turns on the cheat and the explainer, reviews the game, and plays two online games
+against the fake server: one is aborted, the other resigned (`packaging/ui_check.py`).
+It also keeps a picture of the window in the artifact.
 
 The build runs on `ubuntu-22.04`, so the AppImage uses an older glibc and runs on more
 distributions.
