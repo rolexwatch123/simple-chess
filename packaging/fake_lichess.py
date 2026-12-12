@@ -2,7 +2,7 @@
 
 The tests start it on a free port and point the program at it.  It speaks the
 parts of the Board API that Simple Chess uses: the account, an AI game, the
-game stream, a move and a resignation.
+game stream, a move, an abort and a resignation.
 """
 
 from __future__ import annotations
@@ -75,6 +75,13 @@ class State:
         if winner:
             event["winner"] = winner
         return event
+
+    def reset(self) -> None:
+        """Clear the game before a new one starts."""
+        with self.lock:
+            self.moves.clear()
+            self.resigned = False
+            self.aborted = False
 
     # -- the opponent --------------------------------------------------
     def reply(self, game_id: str, uci: str) -> None:
@@ -172,6 +179,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path == "/api/challenge/ai":
             self.state.ai_form = self._form()
+            self.state.reset()
             return self._json(
                 201,
                 {
@@ -201,10 +209,14 @@ class Handler(BaseHTTPRequestHandler):
             if action == "move" and len(parts) == 7:
                 return self._move(game_id, parts[6])
             if action == "resign":
+                if not self.state.moves:
+                    return self._json(400, {"error": "Cannot resign before the game starts"})
                 self.state.resigned = True
                 self.state.push(game_id, self.state.game_state("resign", "white"))
                 return self._json(200, {"ok": True})
             if action == "abort":
+                if self.state.moves:
+                    return self._json(400, {"error": "Cannot abort a game that has started"})
                 self.state.aborted = True
                 self.state.push(game_id, self.state.game_state("aborted"))
                 return self._json(200, {"ok": True})
