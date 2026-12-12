@@ -12,6 +12,7 @@ from .theme import (
     ACCENT,
     BOARD_EDGE,
     CARD_BG,
+    CHEAT_ARROW,
     CHECK_MARK,
     COORD_ON_DARK,
     COORD_ON_LIGHT,
@@ -111,6 +112,7 @@ class BoardView(tk.Canvas):
         self.targets: set[chess.Square] = set()
         self.last_move: chess.Move | None = None
         self.checked_king: chess.Square | None = None
+        self.best_move: chess.Move | None = None
         self.family = _piece_font_family(self)
         self._size = 560.0
         self._square = 70.0
@@ -147,6 +149,15 @@ class BoardView(tk.Canvas):
             return
         self._stop_animation()
         self.redraw()
+
+    # -- cheat ---------------------------------------------------------
+    def set_best_move(self, move: "chess.Move | None") -> None:
+        """Show, or hide, the arrow of the best move."""
+        if move == self.best_move:
+            return
+        self.best_move = move
+        if self._anim_id is None:
+            self.redraw()
 
     # -- geometry -----------------------------------------------------
     def _on_configure(self, event: tk.Event) -> None:
@@ -371,6 +382,42 @@ class BoardView(tk.Canvas):
                 )
 
         self._draw_coordinates()
+
+        if self.best_move is not None:
+            self._draw_best_move()
+
+    def _draw_best_move(self) -> None:
+        """Draw a circle on the old square and an arrow to the new square."""
+        move = self.best_move
+        if move is None:
+            return
+        start = self._centre(move.from_square)
+        end = self._centre(move.to_square)
+        radius = self._square * 0.30
+        self.create_oval(
+            start[0] - radius,
+            start[1] - radius,
+            start[0] + radius,
+            start[1] + radius,
+            outline=CHEAT_ARROW,
+            width=max(2.0, self._square * 0.08),
+            tags="best",
+        )
+        self.create_line(
+            start[0],
+            start[1],
+            end[0],
+            end[1],
+            fill=CHEAT_ARROW,
+            width=max(3.0, self._square * 0.10),
+            arrow="last",
+            arrowshape=(
+                self._square * 0.42,
+                self._square * 0.50,
+                self._square * 0.20,
+            ),
+            tags="best",
+        )
 
     def _draw_piece_at(
         self,

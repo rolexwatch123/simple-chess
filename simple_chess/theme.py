@@ -17,6 +17,7 @@ TEXT = "#e9eef4"
 MUTED = "#93a1b0"
 ACCENT = "#6cb2f2"
 ACCENT_DARK = "#35618c"
+CHEAT_ARROW = "#4aa3ff"
 GOOD = "#7bcf8b"
 WARN = "#f0c64e"
 ORANGE = "#f09a4e"
@@ -38,6 +39,8 @@ LIVE_SECONDS = 0.30         # short look at the position while the human thinks
 LIVE_DEPTH = 13
 REVIEW_SECONDS = 0.22       # time for each position of the game review
 REVIEW_DEPTH = 11
+CHEAT_SECONDS = 0.60        # deeper look when the cheat shows the best move
+CHEAT_DEPTH = 16
 MATE_CP = 1200.0
 
 PIECE_GLYPHS = {
