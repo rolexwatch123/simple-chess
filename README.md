@@ -221,7 +221,7 @@ packaging/
 .github/workflows/build-appimage.yml
 .github/workflows/docker-image.yml
 Dockerfile           the container image
-run.py               start a source checkout
+run.py               start from a source checkout
 ```
 
 ## License
