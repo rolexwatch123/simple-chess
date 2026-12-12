@@ -13,10 +13,13 @@ import chess.pgn
 from . import __version__, engines, paths
 from .board import BoardView, EvalBar
 from .engine_service import LEVELS, EngineService, Level
+from .explain import explain_move
 from .theme import (
     ACCENT,
     ACCENT_DARK,
     CARD_BG,
+    CHEAT_DEPTH,
+    CHEAT_SECONDS,
     EDGE,
     FIELD_BG,
     LIVE_DEPTH,
@@ -57,6 +60,11 @@ class ChessApp:
         self.selected: chess.Square | None = None
         self.targets: set[chess.Square] = set()
         self.last_move: chess.Move | None = None
+
+        # Cheat: show the best move, and say why it is the best move.
+        self.cheat_var = tk.BooleanVar(value=False)
+        self.explain_var = tk.BooleanVar(value=False)
+        self.cheat_best: chess.Move | None = None
 
         # Score of the position on the screen, in white pawns.
         self.score_cp: int | None = None
@@ -265,8 +273,41 @@ class ChessApp:
         opponent_combo.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(2, 0))
         opponent_combo.bind("<<ComboboxSelected>>", self._on_opponent_change)
 
+        cheat = ttk.Frame(play)
+        cheat.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        cheat.columnconfigure(0, weight=1)
+        ttk.Checkbutton(
+            cheat,
+            text="Cheat: show the best move",
+            variable=self.cheat_var,
+            command=self._on_cheat_change,
+        ).grid(row=0, column=0, sticky="w")
+        self.explain_check = ttk.Checkbutton(
+            cheat,
+            text="Best move explainer",
+            variable=self.explain_var,
+            command=self._on_explain_change,
+        )
+        self.explain_check.grid(row=1, column=0, sticky="w", padx=(22, 0))
+        self.explain_check.state(["disabled"])
+        self.best_move_var = tk.StringVar(value="")
+        ttk.Label(
+            cheat,
+            textvariable=self.best_move_var,
+            foreground=ACCENT,
+            font=(self.base_family, 10, "bold"),
+        ).grid(row=2, column=0, sticky="w", pady=(4, 0))
+        self.explain_text_var = tk.StringVar(value="")
+        ttk.Label(
+            cheat,
+            textvariable=self.explain_text_var,
+            style="Muted.TLabel",
+            wraplength=320,
+            justify="left",
+        ).grid(row=3, column=0, sticky="w", pady=(2, 0))
+
         buttons = ttk.Frame(play)
-        buttons.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(12, 8))
+        buttons.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 8))
         for column in range(3):
             buttons.columnconfigure(column, weight=1)
         ttk.Button(buttons, text="New game", style="Accent.TButton", command=self.new_game).grid(
@@ -280,10 +321,10 @@ class ChessApp:
             row=1, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=(6, 0)
         )
 
-        ttk.Label(play, text="Moves").grid(row=7, column=0, columnspan=2, sticky="nw", pady=(4, 2))
+        ttk.Label(play, text="Moves").grid(row=8, column=0, columnspan=2, sticky="nw", pady=(4, 2))
         moves_frame = ttk.Frame(play)
-        moves_frame.grid(row=8, column=0, columnspan=2, sticky="nsew")
-        play.rowconfigure(8, weight=1)
+        moves_frame.grid(row=9, column=0, columnspan=2, sticky="nsew")
+        play.rowconfigure(9, weight=1)
         self.moves_text = tk.Text(
             moves_frame,
             width=34,
@@ -469,6 +510,7 @@ class ChessApp:
         self.score_line = ""
         self.score_depth = None
         self.score_nodes = None
+        self.cheat_best = None
         self._reset_review()
         self.board_view.flipped = self.human_color == chess.BLACK
         self._refresh()
@@ -496,6 +538,7 @@ class ChessApp:
         self.targets = set()
         self.last_move = self.board.peek() if self.board.move_stack else None
         self.view_ply = None
+        self.cheat_best = None
         for ply in list(self.review_moves):
             if ply >= len(self.board.move_stack):
                 del self.review_moves[ply]
@@ -569,8 +612,11 @@ class ChessApp:
         self.selected = None
         self.targets = set()
         self.view_ply = None
+        self.cheat_best = None
         self._refresh(animate=move)
         self._maybe_engine_move()
+        if not self.engine_enabled:
+            self._request_live_eval()
 
     def _maybe_engine_move(self) -> None:
         if not self.engine_enabled or self.spec is None or self.review_running:
@@ -699,6 +745,7 @@ class ChessApp:
                 self.score_line = line
                 self.score_depth = None
                 self.score_nodes = None
+                self._set_cheat_move(line)
                 self._refresh_engine_bar()
                 if self.view_ply is None:
                     self.eval_bar.set_position(self.score_cp, self.score_mate)
@@ -711,7 +758,62 @@ class ChessApp:
             return
         self._eval_counter += 1
         self.live_token = self._eval_counter
-        self.service.evaluate(self.board, self.live_token, LIVE_SECONDS, LIVE_DEPTH, 20)
+        seconds = CHEAT_SECONDS if self.cheat_var.get() else LIVE_SECONDS
+        depth = CHEAT_DEPTH if self.cheat_var.get() else LIVE_DEPTH
+        self.service.evaluate(self.board, self.live_token, seconds, depth, 20)
+
+    # -- cheat and best move explainer ---------------------------------
+    def _on_cheat_change(self) -> None:
+        """The cheat switch also opens and closes the explainer."""
+        if self.cheat_var.get():
+            self.explain_check.state(["!disabled"])
+            self.cheat_best = None
+            self._request_live_eval()
+        else:
+            self.explain_check.state(["disabled"])
+            self.cheat_best = None
+        self._update_cheat()
+
+    def _on_explain_change(self) -> None:
+        self._update_cheat()
+
+    def _set_cheat_move(self, line: str) -> None:
+        """Read the first move of the engine line and show it."""
+        if not self.cheat_var.get() or not line:
+            return
+        try:
+            move = self.board.parse_san(line.split()[0])
+        except (ValueError, AssertionError):
+            return
+        if move in self.board.legal_moves:
+            self.cheat_best = move
+            self._update_cheat()
+
+    def _update_cheat(self) -> None:
+        """Draw the arrow and fill the reason text, or clear both."""
+        move = self.cheat_best
+        if not self.cheat_var.get() or self.view_ply is not None:
+            move = None
+        if self.board.is_game_over():
+            move = None
+        san = ""
+        if move is not None:
+            try:
+                san = self.board.san(move)
+            except ValueError:
+                move = None
+        self.board_view.set_best_move(move)
+        if move is None:
+            self.best_move_var.set("")
+            self.explain_text_var.set("")
+            return
+        self.best_move_var.set(f"Best move: {san}")
+        if self.explain_var.get():
+            self.explain_text_var.set(
+                explain_move(self.board, move, self.score_cp, self.score_mate)
+            )
+        else:
+            self.explain_text_var.set("")
 
     # -- game review ---------------------------------------------------
     def start_review(self) -> None:
@@ -1019,6 +1121,7 @@ class ChessApp:
         else:
             self.eval_bar.set_position(score[0], score[1])
         self._refresh_engine_bar()
+        self._update_cheat()
 
     def _refresh_engine_bar(self) -> None:
         name = self.connected_name or (self.spec.label.strip() if self.spec else "No engine")

@@ -2,8 +2,8 @@
 """Open the window, play a short game and review it.
 
 The build workflow runs this file on a virtual screen, because a window needs a
-display.  It checks the board drawing, the piece animation, the game review and
-one engine move.  Run it from the source folder:
+display.  It checks the board drawing, the piece animation, the cheat, the game
+review and one engine move.  Run it from the source folder:
 
     xvfb-run -a python3 packaging/ui_check.py
 """
@@ -64,6 +64,24 @@ def main() -> int:
     )
     assert app.board_view.winfo_width() > 200, "the board is too small"
     assert app.eval_bar.winfo_width() > 4, "the evaluation bar is missing"
+
+    stage("cheat and explainer")
+    app.cheat_var.set(True)
+    app._on_cheat_change()
+    if not wait_for(root, lambda: app.cheat_best is not None, 60):
+        print("FAIL: the cheat did not find a move")
+        return 1
+    print("best move:", app.best_move_var.get(), flush=True)
+    assert app.best_move_var.get().startswith("Best move:"), app.best_move_var.get()
+    app.explain_var.set(True)
+    app._on_explain_change()
+    pump(root, 0.2)
+    print("explain:", app.explain_text_var.get(), flush=True)
+    assert app.explain_text_var.get(), "the explainer said nothing"
+    app.cheat_var.set(False)
+    app._on_cheat_change()
+    pump(root, 0.2)
+    assert not app.explain_text_var.get(), "the reason did not go away"
 
     stage("review the game")
     app.start_review()
