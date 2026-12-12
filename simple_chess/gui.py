@@ -14,6 +14,7 @@ from . import __version__, engines, paths
 from .board import BoardView, EvalBar
 from .engine_service import LEVELS, EngineService, Level
 from .explain import explain_move
+from .online import OnlineMixin
 from .theme import (
     ACCENT,
     ACCENT_DARK,
@@ -39,7 +40,7 @@ from .theme import (
 )
 
 
-class ChessApp:
+class ChessApp(OnlineMixin):
     """Owns the game state and connects the board to the engine."""
 
     def __init__(self, root: tk.Tk, smoke_test: bool = False) -> None:
@@ -65,6 +66,8 @@ class ChessApp:
         self.cheat_var = tk.BooleanVar(value=False)
         self.explain_var = tk.BooleanVar(value=False)
         self.cheat_best: chess.Move | None = None
+
+        self._init_online()
 
         # Score of the position on the screen, in white pawns.
         self.score_cp: int | None = None
@@ -94,6 +97,7 @@ class ChessApp:
         self.new_game()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(60, self._poll_engine)
+        self.root.after(120, self._poll_online)
         self.root.bind("<Control-n>", lambda _event: self.new_game())
         self.root.bind("<Control-z>", lambda _event: self.undo())
         self.root.bind("<Control-f>", lambda _event: self.flip_board())
@@ -356,6 +360,8 @@ class ChessApp:
         self.moves_text.bind("<Button-1>", self._on_moves_click)
         self.moves_text.bind("<Motion>", self._on_moves_motion)
 
+        self._build_online_tab(notebook)
+
         review = ttk.Frame(notebook, padding=10)
         notebook.add(review, text="Review")
         self.review_tab = review
@@ -493,7 +499,16 @@ class ChessApp:
         self._refresh_engine_bar()
 
     # -- game flow ----------------------------------------------------
-    def new_game(self) -> None:
+    def new_game(self, force: bool = False) -> None:
+        if self._online_running() and not force:
+            messagebox.showinfo(
+                "Online game",
+                "Resign the Lichess game before you start a local game.",
+                parent=self.root,
+            )
+            return
+        if not force:
+            self.online_game = None
         self.token += 1
         self.pending_token = None
         self.engine_thinking = False
@@ -521,6 +536,9 @@ class ChessApp:
         self._refresh()
 
     def undo(self) -> None:
+        if self._online_running():
+            self.detail_var.set("You cannot take back a move in an online game.")
+            return
         if not self.board.move_stack:
             return
         self.token += 1
@@ -546,9 +564,13 @@ class ChessApp:
         self._request_live_eval()
 
     def _human_to_move(self) -> bool:
+        if self._online_running():
+            return self.board.turn == self.online_game.get("color")
         return not self.engine_enabled or self.board.turn == self.human_color
 
     def _locked(self) -> bool:
+        if self._online_running():
+            return self.board.turn != self.online_game.get("color") or self.board.is_game_over()
         return (
             self.board.is_game_over()
             or self.engine_thinking
@@ -607,6 +629,8 @@ class ChessApp:
         self._apply(move)
 
     def _apply(self, move: chess.Move) -> None:
+        if self._online_running() and self.board.turn != self.online_game.get("color"):
+            return
         self.board.push(move)
         self.last_move = move
         self.selected = None
@@ -614,11 +638,16 @@ class ChessApp:
         self.view_ply = None
         self.cheat_best = None
         self._refresh(animate=move)
+        if self._online_running():
+            self._send_online_move(move)
+            return
         self._maybe_engine_move()
         if not self.engine_enabled:
             self._request_live_eval()
 
     def _maybe_engine_move(self) -> None:
+        if self._online_running():
+            return
         if not self.engine_enabled or self.spec is None or self.review_running:
             return
         if self.board.turn == self.human_color or self.board.is_game_over():
@@ -752,6 +781,8 @@ class ChessApp:
             return
 
     def _request_live_eval(self) -> None:
+        if self._online_running():
+            return
         if self.spec is None or self.review_running or self.engine_thinking:
             return
         if self.board.is_game_over():
@@ -765,6 +796,16 @@ class ChessApp:
     # -- cheat and best move explainer ---------------------------------
     def _on_cheat_change(self) -> None:
         """The cheat switch also opens and closes the explainer."""
+        if self.cheat_var.get() and self._online_running():
+            self.cheat_var.set(False)
+            self.explain_check.state(["disabled"])
+            self.cheat_best = None
+            self._update_cheat()
+            self.detail_var.set("Lichess forbids engine help in online games.")
+            messagebox.showinfo(
+                "Fair play", "The cheat is off while you play on Lichess.", parent=self.root
+            )
+            return
         if self.cheat_var.get():
             self.explain_check.state(["!disabled"])
             self.cheat_best = None
@@ -821,6 +862,9 @@ class ChessApp:
             messagebox.showinfo("No engine", "Add an engine before you review a game.", parent=self.root)
             return
         if self.review_running:
+            return
+        if self._online_running():
+            self.detail_var.set("Finish the online game before you review a game.")
             return
         if self.engine_thinking:
             self.detail_var.set("Wait until the engine has moved, then review.")
@@ -1167,6 +1211,22 @@ class ChessApp:
             self.detail_var.set("Use the arrow keys to step. Press Esc for the live game.")
             return
 
+        if self.online_game is not None and not self.online_game.get("running"):
+            self.status_var.set(self.online_game.get("result") or "The online game is over.")
+            return
+
+        if self._online_running():
+            board = self.board
+            if board.turn == self.online_game.get("color"):
+                self.status_var.set("Your move.")
+            else:
+                opponent = self.online_game.get("opponent") or "the opponent"
+                who = "White" if board.turn == chess.WHITE else "Black"
+                self.status_var.set(f"{who} to move. Waiting for {opponent}.")
+            if board.is_check():
+                self.status_var.set(self.status_var.get() + " Check!")
+            return
+
         board = self.board
         if board.is_checkmate():
             winner = "Black" if board.turn == chess.WHITE else "White"
@@ -1232,11 +1292,18 @@ class ChessApp:
     def save_pgn(self) -> None:
         game = chess.pgn.Game()
         engine_name = self.connected_name or (self.spec.label.strip() if self.spec else "Engine")
-        game.headers["Event"] = "Simple Chess game"
-        game.headers["Site"] = "Simple Chess"
+        if self.online_game is not None:
+            game.headers["Event"] = "Lichess game"
+            game.headers["Site"] = "lichess.org"
+        else:
+            game.headers["Event"] = "Simple Chess game"
+            game.headers["Site"] = "Simple Chess"
         game.headers["Date"] = self.start_date
         game.headers["Round"] = "-"
-        if self.engine_enabled:
+        if self.online_game is not None:
+            game.headers["White"] = self.online_game.get("white_name") or "White"
+            game.headers["Black"] = self.online_game.get("black_name") or "Black"
+        elif self.engine_enabled:
             human = "Player"
             game.headers["White"] = human if self.human_color == chess.WHITE else engine_name
             game.headers["Black"] = human if self.human_color == chess.BLACK else engine_name
@@ -1271,6 +1338,10 @@ class ChessApp:
         self.detail_var.set("FEN copied to the clipboard.")
 
     def on_close(self) -> None:
+        self.online_stop.set()
+        for stream in (self.online_stream, self.online_event_stream):
+            if stream is not None:
+                stream.close()
         self.service.quit()
         self.root.destroy()
 
