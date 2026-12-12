@@ -1,0 +1,11 @@
+build/
+dist/
+.venv/
+__pycache__/
+*.py[cod]
+*.spec
+docs/
+.git/
+.github/
+packaging/
+simple_chess/assets/simple-chess.png
