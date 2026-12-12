@@ -526,6 +526,7 @@ class ChessApp(OnlineMixin):
         self.score_depth = None
         self.score_nodes = None
         self.cheat_best = None
+        self.research_best = None
         self._reset_review()
         self.board_view.flipped = self.human_color == chess.BLACK
         self._refresh()
@@ -557,6 +558,7 @@ class ChessApp(OnlineMixin):
         self.last_move = self.board.peek() if self.board.move_stack else None
         self.view_ply = None
         self.cheat_best = None
+        self.research_best = None
         for ply in list(self.review_moves):
             if ply >= len(self.board.move_stack):
                 del self.review_moves[ply]
@@ -637,6 +639,7 @@ class ChessApp(OnlineMixin):
         self.targets = set()
         self.view_ply = None
         self.cheat_best = None
+        self.research_best = None
         self._refresh(animate=move)
         if self._online_running():
             self._send_online_move(move)
@@ -789,8 +792,9 @@ class ChessApp(OnlineMixin):
             return
         self._eval_counter += 1
         self.live_token = self._eval_counter
-        seconds = CHEAT_SECONDS if self.cheat_var.get() else LIVE_SECONDS
-        depth = CHEAT_DEPTH if self.cheat_var.get() else LIVE_DEPTH
+        deep = self.cheat_var.get() or self.research_var.get()
+        seconds = CHEAT_SECONDS if deep else LIVE_SECONDS
+        depth = CHEAT_DEPTH if deep else LIVE_DEPTH
         self.service.evaluate(self.board, self.live_token, seconds, depth, 20)
 
     # -- cheat and best move explainer ---------------------------------
@@ -820,22 +824,25 @@ class ChessApp(OnlineMixin):
 
     def _set_cheat_move(self, line: str) -> None:
         """Read the first move of the engine line and show it."""
-        if not self.cheat_var.get() or not line:
+        if not line or not (self.cheat_var.get() or self.research_var.get()):
             return
         try:
             move = self.board.parse_san(line.split()[0])
         except (ValueError, AssertionError):
             return
         if move in self.board.legal_moves:
-            self.cheat_best = move
+            if self.cheat_var.get():
+                self.cheat_best = move
+            if self.research_var.get():
+                self.research_best = move
             self._update_cheat()
 
     def _update_cheat(self) -> None:
         """Draw the arrow and fill the reason text, or clear both."""
-        move = self.cheat_best
-        if not self.cheat_var.get() or self.view_ply is not None:
-            move = None
-        if self.board.is_game_over():
+        move = self.cheat_best if self.cheat_var.get() else None
+        if move is None and self.research_var.get():
+            move = self.research_best
+        if self.view_ply is not None or self.board.is_game_over():
             move = None
         san = ""
         if move is not None:
@@ -849,7 +856,7 @@ class ChessApp(OnlineMixin):
             self.explain_text_var.set("")
             return
         self.best_move_var.set(f"Best move: {san}")
-        if self.explain_var.get():
+        if self.cheat_var.get() and self.explain_var.get():
             self.explain_text_var.set(
                 explain_move(self.board, move, self.score_cp, self.score_mate)
             )
@@ -1165,6 +1172,7 @@ class ChessApp(OnlineMixin):
         else:
             self.eval_bar.set_position(score[0], score[1])
         self._refresh_engine_bar()
+        self._refresh_online_button()
         self._update_cheat()
 
     def _refresh_engine_bar(self) -> None:
