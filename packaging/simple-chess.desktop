@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Simple Chess
+GenericName=Chess Game
+Comment=Play chess against the computer or a friend
+Exec=simple-chess
+Icon=simple-chess
+Terminal=false
+Categories=Game;BoardGame;
+Keywords=chess;game;board;stockfish;engine;
+StartupNotify=true

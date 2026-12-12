@@ -1,0 +1,18 @@
+#!/bin/sh
+# AppRun - starts Simple Chess inside the AppImage.
+set -e
+
+HERE="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+ENGINES="$HERE/usr/share/simple-chess/engines"
+
+# The program looks for engines in SIMPLE_CHESS_ENGINES and in its own folder.
+if [ -n "$SIMPLE_CHESS_ENGINES" ]; then
+    export SIMPLE_CHESS_ENGINES="$ENGINES:$SIMPLE_CHESS_ENGINES"
+else
+    export SIMPLE_CHESS_ENGINES="$ENGINES"
+fi
+
+# Some engines need their data files, so keep the engine folder on PATH too.
+export PATH="$ENGINES:$PATH"
+
+exec "$HERE/usr/bin/simple-chess" "$@"
