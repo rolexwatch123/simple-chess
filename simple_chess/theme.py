@@ -150,6 +150,7 @@ def _theme(root: tk.Tk) -> None:
     )
     style.configure("TFrame", background=CARD_BG)
     style.configure("Dark.TFrame", background=WINDOW_BG)
+    style.configure("Dark.TLabel", background=WINDOW_BG, foreground=TEXT)
     style.configure("TLabel", background=CARD_BG, foreground=TEXT)
     style.configure("Muted.TLabel", foreground=MUTED)
     style.configure("Small.TLabel", foreground=MUTED, font=("TkDefaultFont", 9))

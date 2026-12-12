@@ -16,7 +16,6 @@ from .theme import (
     COORD_ON_DARK,
     COORD_ON_LIGHT,
     DARK_SQUARE,
-    EDGE,
     LAST_MOVE,
     LEGAL_DOT,
     LIGHT_SQUARE,
@@ -85,9 +84,9 @@ class EvalBar(tk.Canvas):
             return
         white_height = max(1.0, min(height - 1.0, self._shown * height))
         split = height - white_height
-        self.create_rectangle(0, 0, width, height, fill="#12161b", outline="")
-        self.create_rectangle(0, split, width, height, fill="#f2f3ef", outline="")
-        self.create_rectangle(0, 0, width, height, outline=EDGE, width=1)
+        self.create_rectangle(0, 0, width, height, fill="#39434f", outline="")
+        self.create_rectangle(0, split, width, height, fill="#f4f5f1", outline="")
+        self.create_rectangle(0, 0, width, height, outline="#5b6a7a", width=1)
         self.create_line(0, split, width, split, fill=ACCENT, width=2)
 
 
