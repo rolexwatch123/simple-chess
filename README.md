@@ -1,7 +1,7 @@
 # Simple Chess
 
-A small chess board for Linux, packaged as one AppImage file. The engines are inside the
-file, so it works on a new machine without extra steps.
+A small chess board for Linux, packaged as one AppImage file or one Docker image. The
+engines are inside, so it works on a new machine without extra steps.
 
 ## What it does
 
@@ -33,6 +33,30 @@ does not start, run it with:
 ```bash
 ./SimpleChess-*.AppImage --appimage-extract-and-run
 ```
+
+## Run in Docker
+
+Use Docker when the AppImage does not start on your system. The container holds Python,
+Tk, Stockfish and the program, so it works on every Linux system that runs Docker.
+
+```bash
+docker build -t simple-chess .
+bash packaging/docker-run.sh
+```
+
+`packaging/docker-run.sh` builds the image when it is missing, starts the program and
+shows the window on your desktop. It gives the container the screen of your session and
+the folder you start it from, so **Save PGN** works. Wayland desktops also work, because
+they run X11 programs through XWayland.
+
+Test the engines without a window:
+
+```bash
+docker run --rm simple-chess --check-engines
+```
+
+The image uses Debian, so Stockfish comes from the Debian package. The AppImage uses
+Stockfish 19 instead.
 
 ## Engines
 
@@ -101,6 +125,9 @@ runs the AppImage with `--check-engines` and opens the window under Xvfb.
 The build runs on `ubuntu-22.04`, so the AppImage uses an older glibc and runs on more
 distributions.
 
+`.github/workflows/docker-image.yml` builds the container image, runs
+`--check-engines` in it, and opens the window on a virtual screen.
+
 ## Project layout
 
 ```
@@ -114,9 +141,12 @@ simple_chess/
 packaging/
   AppRun             AppImage entry point
   build_appimage.sh  build script
+  docker-run.sh      starts the game in the container
   make_icon.py       redraws the icon (needs pillow)
   simple-chess.*     desktop entry and icon
 .github/workflows/build-appimage.yml
+.github/workflows/docker-image.yml
+Dockerfile           the container image
 run.py               start from a source checkout
 ```
 
