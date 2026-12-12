@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -24,6 +25,68 @@ TOKEN_PAGE = (
 )
 
 USER_AGENT = "SimpleChess (github.com/rolexwatch123/simple-chess)"
+
+_TLS_HELP = (
+    "The certificate check for Lichess failed. Install the ca-certificates "
+    "package on your system. If a proxy replaces the certificates, set "
+    "SSL_CERT_FILE to the certificate file of the proxy."
+)
+
+_context: ssl.SSLContext | None = None
+
+
+def ca_bundle() -> str | None:
+    """The CA file of certifi, or None when the program has none."""
+    try:
+        import certifi
+    except ImportError:
+        return None
+    path = certifi.where()
+    return path if os.path.isfile(path) else None
+
+
+def ssl_context() -> ssl.SSLContext:
+    """A strict context that also trusts the CA file inside the program.
+
+    An AppImage brings its own OpenSSL. That library can look for the
+    certificates of the machine that built it, and some distributions do not
+    have that file. The certifi copy removes this dependency.
+    """
+    global _context
+    if _context is None:
+        context = ssl.create_default_context()
+        bundle = ca_bundle()
+        if bundle is not None:
+            try:
+                context.load_verify_locations(cafile=bundle)
+            except (OSError, ssl.SSLError):
+                pass
+        _context = context
+    return _context
+
+
+def ca_description() -> str:
+    """Say which CA file the program uses."""
+    bundle = ca_bundle()
+    if bundle is not None:
+        return bundle
+    paths = ssl.get_default_verify_paths()
+    return paths.cafile or paths.capath or "the system files"
+
+
+def _network_error(exc: BaseException) -> "LichessError":
+    """Write a network problem as one short sentence for the user."""
+    reason = getattr(exc, "reason", exc)
+    text = str(reason)
+    upper = text.upper()
+    if isinstance(reason, ssl.SSLError) or "CERTIFICATE_VERIFY_FAILED" in upper:
+        return LichessError(_TLS_HELP)
+    if isinstance(reason, TimeoutError) or "TIMED OUT" in upper:
+        return LichessError("Lichess did not answer in time. Check your network.")
+    if "NAME OR SERVICE NOT KNOWN" in upper or "NAME RESOLUTION" in upper:
+        return LichessError("The name lichess.org was not found. Check your network.")
+    return LichessError(f"Cannot reach Lichess: {reason}")
+
 
 #: Lichess status values that mean the game is over.
 FINAL_STATUS = frozenset(
@@ -144,15 +207,13 @@ class LichessClient:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         request = Request(self.base + path, data=data, headers=headers, method=method)
         try:
-            with urlopen(request, timeout=timeout) as response:
+            with urlopen(request, timeout=timeout, context=ssl_context()) as response:
                 body = response.read()
         except HTTPError as exc:
             text = exc.read().decode("utf-8", "replace")
             raise LichessError(_error_text(exc.code, text), exc.code) from exc
-        except URLError as exc:
-            raise LichessError(f"Cannot reach Lichess: {exc.reason}") from exc
-        except OSError as exc:
-            raise LichessError(f"Connection problem: {exc}") from exc
+        except (URLError, OSError) as exc:
+            raise _network_error(exc) from exc
         if not body:
             return {}
         try:
@@ -170,14 +231,12 @@ class LichessClient:
             },
         )
         try:
-            response = urlopen(request, timeout=90)
+            response = urlopen(request, timeout=90, context=ssl_context())
         except HTTPError as exc:
             text = exc.read().decode("utf-8", "replace")
             raise LichessError(_error_text(exc.code, text), exc.code) from exc
-        except URLError as exc:
-            raise LichessError(f"Cannot reach Lichess: {exc.reason}") from exc
-        except OSError as exc:
-            raise LichessError(f"Connection problem: {exc}") from exc
+        except (URLError, OSError) as exc:
+            raise _network_error(exc) from exc
         return NdjsonStream(response)
 
     # -- account and games ---------------------------------------------
@@ -237,6 +296,28 @@ class LichessClient:
 
     def abort(self, game_id: str) -> dict:
         return self._request("POST", f"/api/board/game/{game_id}/abort")
+
+
+def check_connection(timeout: float = 20.0) -> None:
+    """Prove that HTTPS to Lichess works. The empty token is on purpose.
+
+    Lichess answers 401 to a request without a token. That answer proves that
+    the name, the network and the certificate check all work.
+    """
+    request = Request(
+        BASE + "/api/account",
+        headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+    )
+    try:
+        with urlopen(request, timeout=timeout, context=ssl_context()) as response:
+            response.read()
+    except HTTPError as exc:
+        text = exc.read().decode("utf-8", "replace")
+        if exc.code == 401:
+            return
+        raise LichessError(_error_text(exc.code, text), exc.code) from exc
+    except (URLError, OSError) as exc:
+        raise _network_error(exc) from exc
 
 
 # -- the saved token ---------------------------------------------------
