@@ -34,6 +34,9 @@ class OnlineMixin:
         self.online_stop = threading.Event()
         self.online_stream = None
         self.online_event_stream = None
+        self.research_var = tk.BooleanVar(value=False)
+        self.research_best: chess.Move | None = None
+        self.research_check = None
 
     # -- online play on Lichess -----------------------------------------
     def _online_running(self) -> bool:
@@ -145,6 +148,11 @@ class OnlineMixin:
             self.human_color = colour
             self.board_view.flipped = colour == chess.BLACK
         self.explain_check.state(["disabled"])
+        if self.research_var.get():
+            self.research_var.set(False)
+        self.research_best = None
+        if self.research_check is not None:
+            self.research_check.state(["disabled"])
         self._set_online_controls(True)
         self._refresh()
         self.online_status_var.set("Game started.")
@@ -177,6 +185,8 @@ class OnlineMixin:
     def _set_online_controls(self, active: bool) -> None:
         self.online_start_button.state(["disabled"] if active else ["!disabled"])
         self.online_resign_button.state(["!disabled"] if active else ["disabled"])
+        if self.research_check is not None:
+            self.research_check.state(["disabled"] if active else ["!disabled"])
         if active:
             self.explain_check.state(["disabled"])
         elif self.cheat_var.get():
@@ -185,12 +195,18 @@ class OnlineMixin:
             self.explain_check.state(["disabled"])
 
     def resign_online_game(self) -> None:
+        """Leave the game: abort before the first move, resign after it."""
         game = self.online_game
         if game is None or not game.get("running") or self.lichess is None:
             return
-        if not messagebox.askyesno(
-            "Resign", "Resign this Lichess game?", parent=self.root
-        ):
+        first_move = not self.board.move_stack
+        if first_move:
+            title = "Abort game"
+            question = "Abort this game? Nobody has moved yet."
+        else:
+            title = "Resign game"
+            question = "Resign this game?"
+        if not messagebox.askyesno(title, question, parent=self.root):
             return
         client = self.lichess
         game_id = game["id"]
@@ -198,11 +214,39 @@ class OnlineMixin:
 
         def work() -> None:
             try:
-                client.resign(game_id)
+                if first_move:
+                    client.abort(game_id)
+                else:
+                    client.resign(game_id)
             except LichessError as exc:
                 self.online_queue.put(("error", str(exc)))
 
-        threading.Thread(target=work, daemon=True, name="lichess-resign").start()
+        threading.Thread(target=work, daemon=True, name="lichess-leave").start()
+
+    def _refresh_online_button(self) -> None:
+        """Say Abort until the first move, and Resign after it."""
+        if not self._online_running():
+            return
+        label = "Abort" if not self.board.move_stack else "Resign"
+        if str(self.online_resign_button.cget("text")) != label:
+            self.online_resign_button.configure(text=label)
+
+    def _on_research_change(self) -> None:
+        """The study toggle never runs while a Lichess game is live."""
+        if self.research_var.get() and self._online_running():
+            self.research_var.set(False)
+            if self.research_check is not None:
+                self.research_check.state(["disabled"])
+            self.detail_var.set("Lichess forbids engine help in a running game.")
+            messagebox.showinfo(
+                "Fair play",
+                "Lichess forbids engine help in a running game.",
+                parent=self.root,
+            )
+            return
+        self.research_best = None
+        self._request_live_eval()
+        self._update_cheat()
 
     def _send_online_move(self, move: chess.Move) -> None:
         client = self.lichess
@@ -470,12 +514,20 @@ class OnlineMixin:
         self.online_resign_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
         self.online_resign_button.state(["disabled"])
 
+        self.research_check = ttk.Checkbutton(
+            online,
+            text="Best move (research only)",
+            variable=self.research_var,
+            command=self._on_research_change,
+        )
+        self.research_check.grid(row=9, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
         ttk.Separator(online, orient="horizontal").grid(
-            row=9, column=0, columnspan=2, sticky="ew", pady=(12, 8)
+            row=10, column=0, columnspan=2, sticky="ew", pady=(8, 6)
         )
 
         ttk.Label(online, text="Chess.com", font=(self.base_family, 11, "bold")).grid(
-            row=10, column=0, columnspan=2, sticky="w"
+            row=11, column=0, columnspan=2, sticky="w"
         )
         ttk.Label(
             online,
@@ -483,7 +535,7 @@ class OnlineMixin:
             style="Muted.TLabel",
             wraplength=330,
             justify="left",
-        ).grid(row=11, column=0, columnspan=2, sticky="w", pady=(2, 6))
+        ).grid(row=12, column=0, columnspan=2, sticky="w", pady=(2, 4))
         ttk.Button(
             online, text="Open Chess.com in the browser", command=self.open_chesscom
-        ).grid(row=12, column=0, columnspan=2, sticky="ew")
+        ).grid(row=13, column=0, columnspan=2, sticky="ew")
