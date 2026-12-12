@@ -172,8 +172,8 @@ def main() -> int:
         if not wait_for(root, lambda: not app.online_game.get("running"), 15):
             print("FAIL: the online game did not end")
             return 1
-        print("online result:", app.online_status_var.get(), flush=True)
-        assert "win" in app.online_status_var.get().lower(), app.online_status_var.get()
+        print("online result:", app.status_var.get(), flush=True)
+        assert "win" in app.status_var.get().lower(), app.status_var.get()
         assert server.state.resigned is True
 
     stage("back to a local game")

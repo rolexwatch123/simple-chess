@@ -147,7 +147,7 @@ class OnlineMixin:
         self.explain_check.state(["disabled"])
         self._set_online_controls(True)
         self._refresh()
-        self.online_status_var.set("Game started. Waiting for the first move...")
+        self.online_status_var.set("Game started.")
         client = self.lichess
         stop = self.online_stop
         queue_ = self.online_queue
@@ -295,8 +295,7 @@ class OnlineMixin:
             self.online_stop.set()
             self._set_online_controls(False)
             self._refresh()
-            self.online_status_var.set(game["result"])
-            self.detail_var.set("The game on Lichess is over. Press New game to play here.")
+            self.detail_var.set(f"{game['result']} Press New game to play here.")
             return
         self._refresh()
 
@@ -323,7 +322,7 @@ class OnlineMixin:
         increment = int(clock.get("increment", 0) or 0) // 1000
         speed = str(event.get("speed") or "Game").capitalize()
         side = "White" if colour == chess.WHITE else "Black" if colour == chess.BLACK else "?"
-        self.online_status_var.set(
+        self.detail_var.set(
             f"{speed} {minutes}+{increment}. You are {side}. "
             f"Opponent: {game.get('opponent') or 'Lichess'}."
         )
@@ -381,26 +380,23 @@ class OnlineMixin:
         self.online_tab = online
         online.columnconfigure(0, weight=1)
 
-        ttk.Label(
-            online, text="Play on Lichess", font=(self.base_family, 11, "bold")
-        ).grid(row=0, column=0, sticky="w")
+        ttk.Label(online, text="Play on Lichess", font=(self.base_family, 11, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w"
+        )
         ttk.Label(
             online,
-            text="The game runs on lichess.org. You need a Lichess token with the "
-            "board:play scope.",
+            text="The game runs on lichess.org. You need a token with the board:play scope.",
             style="Muted.TLabel",
             wraplength=330,
             justify="left",
-        ).grid(row=1, column=0, sticky="w", pady=(2, 6))
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 6))
 
-        token_row = ttk.Frame(online)
-        token_row.grid(row=2, column=0, sticky="ew")
-        token_row.columnconfigure(0, weight=1)
         self.online_token_var = tk.StringVar(value=self.saved_token)
         self.token_entry = tk.Entry(
-            token_row,
+            online,
             textvariable=self.online_token_var,
             show="\u2022",
+            width=10,
             bg=FIELD_BG,
             fg=TEXT,
             insertbackground=TEXT,
@@ -409,27 +405,28 @@ class OnlineMixin:
             highlightbackground=EDGE,
             highlightcolor=ACCENT,
         )
-        self.token_entry.grid(row=0, column=0, sticky="ew", ipady=3)
-        ttk.Button(token_row, text="Get a token", command=self.open_token_page).grid(
-            row=0, column=1, padx=(6, 0)
+        self.token_entry.grid(row=2, column=0, sticky="ew", ipady=3)
+        ttk.Button(online, text="Get a token", command=self.open_token_page).grid(
+            row=2, column=1, padx=(6, 0)
         )
 
-        connect_row = ttk.Frame(online)
-        connect_row.grid(row=3, column=0, sticky="ew", pady=(6, 0))
-        connect_row.columnconfigure(1, weight=1)
-        ttk.Button(connect_row, text="Connect", command=self.connect_online).grid(row=0, column=0)
+        ttk.Button(online, text="Connect", command=self.connect_online).grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(6, 0)
+        )
         self.online_status_var = tk.StringVar(
             value="Token saved. Press Connect." if self.saved_token else "Not connected."
         )
         ttk.Label(
-            connect_row,
+            online,
             textvariable=self.online_status_var,
             style="Muted.TLabel",
-            wraplength=230,
+            wraplength=330,
             justify="left",
-        ).grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
-        ttk.Label(online, text="Opponent").grid(row=4, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(online, text="Opponent").grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(8, 0)
+        )
         self.online_opponent_var = tk.StringVar(value="Lichess computer")
         self.online_opponent_combo = ttk.Combobox(
             online,
@@ -437,10 +434,10 @@ class OnlineMixin:
             values=["Lichess computer", "Any player (open challenge)"],
             state="readonly",
         )
-        self.online_opponent_combo.grid(row=5, column=0, sticky="ew", pady=(2, 0))
+        self.online_opponent_combo.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(2, 0))
 
         clock_row = ttk.Frame(online)
-        clock_row.grid(row=6, column=0, sticky="ew", pady=(8, 0))
+        clock_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         clock_row.columnconfigure(0, weight=1)
         clock_row.columnconfigure(1, weight=1)
         self.online_level_var = tk.StringVar(value="3")
@@ -461,7 +458,7 @@ class OnlineMixin:
         ).grid(row=0, column=1, sticky="ew")
 
         button_row = ttk.Frame(online)
-        button_row.grid(row=7, column=0, sticky="ew", pady=(10, 0))
+        button_row.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         button_row.columnconfigure(0, weight=1)
         self.online_start_button = ttk.Button(
             button_row, text="Start game", style="Accent.TButton", command=self.start_online_game
@@ -474,28 +471,19 @@ class OnlineMixin:
         self.online_resign_button.state(["disabled"])
 
         ttk.Separator(online, orient="horizontal").grid(
-            row=8, column=0, sticky="ew", pady=(14, 8)
+            row=9, column=0, columnspan=2, sticky="ew", pady=(12, 8)
         )
 
         ttk.Label(online, text="Chess.com", font=(self.base_family, 11, "bold")).grid(
-            row=9, column=0, sticky="w"
+            row=10, column=0, columnspan=2, sticky="w"
         )
         ttk.Label(
             online,
-            text="Chess.com has no public API to play games. Its API only reads public "
-            "data, so this window cannot play a game there.",
+            text="Chess.com has no public API for play. This button opens the site.",
             style="Muted.TLabel",
             wraplength=330,
             justify="left",
-        ).grid(row=10, column=0, sticky="w", pady=(2, 6))
+        ).grid(row=11, column=0, columnspan=2, sticky="w", pady=(2, 6))
         ttk.Button(
             online, text="Open Chess.com in the browser", command=self.open_chesscom
-        ).grid(row=11, column=0, sticky="ew")
-        ttk.Label(
-            online,
-            text="Lichess forbids engine help in online games. The engine and the cheat "
-            "stay off while you play.",
-            style="Muted.TLabel",
-            wraplength=330,
-            justify="left",
-        ).grid(row=12, column=0, sticky="w", pady=(10, 0))
+        ).grid(row=12, column=0, columnspan=2, sticky="ew")
