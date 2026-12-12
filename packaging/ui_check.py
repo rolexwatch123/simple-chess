@@ -49,7 +49,8 @@ def main() -> int:
     root = gui.tk.Tk()
     gui._theme(root)
     app = gui.ChessApp(root)
-    pump(root, 1.2)
+    root.geometry("1160x820+10+10")
+    pump(root, 1.6)
     print("engines:", [spec.label for spec in app.specs], flush=True)
 
     stage("play six moves")
@@ -82,6 +83,7 @@ def main() -> int:
     shot = ROOT / "dist" / "gui-cheat.png"
     try:
         shot.parent.mkdir(parents=True, exist_ok=True)
+        pump(root, 0.5)
         subprocess.run(["import", "-window", "root", str(shot)], check=False, timeout=30)
         print("picture:", shot, shot.exists(), flush=True)
     except (OSError, subprocess.SubprocessError) as exc:
