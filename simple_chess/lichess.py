@@ -157,8 +157,12 @@ class NdjsonStream:
         while not self.closed:
             try:
                 line = self.response.readline()
-            except (OSError, ValueError):
-                raise StopIteration
+            except Exception as exc:  # a closed socket can raise many errors
+                if self.closed:
+                    raise StopIteration from None
+                raise LichessError(
+                    "The connection to Lichess stopped. The game will connect again."
+                ) from exc
             if not line:
                 raise StopIteration
             text = line.decode("utf-8", "replace").strip()
@@ -177,7 +181,7 @@ class NdjsonStream:
         self.closed = True
         try:
             self.response.close()
-        except OSError:
+        except Exception:
             pass
 
     def __enter__(self) -> "NdjsonStream":
