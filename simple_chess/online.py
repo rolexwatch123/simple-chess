@@ -116,14 +116,16 @@ class OnlineMixin:
                         if event.get("type") == "gameStart":
                             game = event.get("game") or {}
                             stream.close()
-                            self.online_queue.put(("game", game.get("id", info["id"])))
+                            self.online_queue.put(
+                                ("game", game.get("id", info["id"]), game.get("color", ""))
+                            )
                             return
                     self.online_queue.put(("error", "The Lichess event stream stopped."))
                 else:
                     info = client.start_ai_game(level, minutes, increment)
-                    self.online_queue.put(
-                        ("started", info.get("id", ""), info.get("player", "random"))
-                    )
+                    # Do not trust info["player"]: Lichess always answers "white".
+                    # The gameFull event gives the real colour.
+                    self.online_queue.put(("started", info.get("id", "")))
             except LichessError as exc:
                 self.online_queue.put(("error", str(exc)))
             except OSError as exc:
@@ -146,6 +148,7 @@ class OnlineMixin:
         self.online_game = {
             "id": game_id,
             "color": colour,
+            "hint_color": colour,
             "running": True,
             "opponent": "Lichess opponent",
             "status": "started",
@@ -174,24 +177,45 @@ class OnlineMixin:
         queue_ = self.online_queue
 
         def work() -> None:
-            try:
-                stream = client.stream_game(game_id)
-            except LichessError as exc:
-                queue_.put(("error", str(exc)))
-                return
-            self.online_stream = stream
-            try:
-                for event in stream:
+            # The Board API game stream has no keep-alive data. A proxy or a
+            # network break can end it, so open it again and read the whole
+            # game from the next gameFull event.
+            tries = 0
+            while not stop.is_set():
+                try:
+                    stream = client.stream_game(game_id)
+                except Exception as exc:  # the game must show any problem
+                    queue_.put(("error", str(exc) or "Cannot open the game stream."))
+                    return
+                self.online_stream = stream
+                finished = False
+                try:
+                    for event in stream:
+                        if stop.is_set():
+                            return
+                        queue_.put(("state", event))
+                        state = event.get("state") if event.get("type") == "gameFull" else event
+                        if (
+                            event.get("type") in ("gameFull", "gameState")
+                            and (state or {}).get("status") in lichess.FINAL_STATUS
+                        ):
+                            finished = True
+                            break
+                except Exception as exc:  # one stream error must not stop the game
                     if stop.is_set():
-                        break
-                    queue_.put(("state", event))
-                    if (
-                        event.get("type") == "gameState"
-                        and event.get("status") in lichess.FINAL_STATUS
-                    ):
-                        break
-            finally:
-                stream.close()
+                        return
+                    queue_.put(("net", str(exc) or "The game stream stopped."))
+                finally:
+                    stream.close()
+                if finished or stop.is_set():
+                    return
+                tries += 1
+                if tries > 4:
+                    queue_.put(
+                        ("net", "The game stream stopped. Press Resign, then start a new game.")
+                    )
+                    return
+                time.sleep(min(2.0 * tries, 6.0))
 
         threading.Thread(target=work, daemon=True, name="lichess-game").start()
 
@@ -288,7 +312,12 @@ class OnlineMixin:
                 self._handle_online(self.online_queue.get_nowait())
         except queue.Empty:
             pass
-        self._tick_clock()
+        except Exception as exc:  # one bad event must not stop the game
+            self.detail_var.set(f"The online game had a problem: {exc}")
+        try:
+            self._tick_clock()
+        except Exception:
+            pass
         self.root.after(120, self._poll_online)
 
     def _store_clock(self, state: dict, moves: list[str]) -> None:
@@ -356,10 +385,14 @@ class OnlineMixin:
                 webbrowser.open(event[1])
             return
         if kind == "started":
-            self._begin_online_game(event[1], event[2])
+            self._begin_online_game(event[1])
             return
         if kind == "game":
-            self._begin_online_game(event[1])
+            self._begin_online_game(event[1], event[2] if len(event) > 2 else "")
+            return
+        if kind == "net":
+            self.online_status_var.set(event[1])
+            self.detail_var.set(event[1])
             return
         if kind == "state":
             self._apply_online_state(event[1])
@@ -421,6 +454,8 @@ class OnlineMixin:
                 game["color"] = chess.WHITE
             elif black.get("id") == self.online_uid:
                 game["color"] = chess.BLACK
+        if game.get("color") is None and game.get("hint_color") is not None:
+            game["color"] = game["hint_color"]
         colour = game.get("color")
         if colour is not None:
             self.human_color = colour
@@ -437,26 +472,31 @@ class OnlineMixin:
         )
 
     def _online_sync(self, moves: list[str]) -> None:
-        """Put the moves of the server on the board."""
-        current = len(self.board.move_stack)
-        if len(moves) == current:
-            return
-        board = chess.Board() if len(moves) < current else self.board.copy()
-        start = 0 if len(moves) < current else current
+        """Put the moves of the server on the board.
+
+        The move list from Lichess is the truth. Build the whole game from
+        it, so a missed or refused move cannot leave the board behind.
+        """
+        board = chess.Board()
         last: chess.Move | None = None
-        for uci in moves[start:]:
+        for uci in moves:
             try:
                 move = board.parse_uci(uci)
-            except ValueError:
+            except (ValueError, AssertionError):
                 return
             board.push(move)
             last = move
+        here = [move.uci() for move in self.board.move_stack]
+        there = [move.uci() for move in board.move_stack]
+        if here == there:
+            return
+        extends = len(there) == len(here) + 1 and there[:-1] == here
         self.board = board
         self.last_move = last or (board.peek() if board.move_stack else None)
         self.selected = None
         self.targets = set()
         self.view_ply = None
-        self._refresh(animate=last)
+        self._refresh(animate=last if extends else None)
 
     def _resync_online(self) -> None:
         game = self.online_game
