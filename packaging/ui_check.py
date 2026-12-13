@@ -192,7 +192,7 @@ def main() -> int:
             assert server.state.resigned is False, "the game was resigned before a move"
             assert "abort" in app.status_var.get().lower(), app.status_var.get()
 
-            stage("play a move and resign")
+            stage("play four moves and resign")
             app.start_online_game()
             if not wait_for(
                 root, lambda: bool(app.online_game and app.online_game.get("running")), 15
@@ -202,14 +202,29 @@ def main() -> int:
             if not wait_for(root, lambda: app.online_game.get("color") == chess.WHITE, 15):
                 print("FAIL: the colour of the second game did not arrive")
                 return 1
-            app.handle_click(chess.E2)
-            app.handle_click(chess.E4)
-            if not wait_for(root, lambda: len(app.board.move_stack) == 2, 15):
-                print("FAIL: the online game did not show the moves")
-                return 1
-            print("online moves:", [move.uci() for move in app.board.move_stack], flush=True)
-            assert [move.uci() for move in app.board.move_stack] == ["e2e4", "e7e5"]
-            assert server.state.moves[:1] == ["e2e4"], server.state.moves
+            rounds = (
+                (chess.E2, chess.E4),
+                (chess.G1, chess.F3),
+                (chess.F1, chess.C4),
+                (chess.D2, chess.D3),
+            )
+            expected = 0
+            for start_square, end_square in rounds:
+                app.handle_click(start_square)
+                app.handle_click(end_square)
+                expected += 2
+                if not wait_for(root, lambda: len(app.board.move_stack) == expected, 15):
+                    print(
+                        "FAIL: the online game stopped after",
+                        len(app.board.move_stack),
+                        "plies",
+                        flush=True,
+                    )
+                    return 1
+            moves = [move.uci() for move in app.board.move_stack]
+            print("online moves:", moves, flush=True)
+            assert moves == ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5", "d2d3", "d7d6"], moves
+            assert server.state.moves[::2] == ["e2e4", "g1f3", "f1c4", "d2d3"], server.state.moves
             assert app.online_resign_button.cget("text") == "Resign", "the button is not Resign"
 
             app.resign_online_game()
