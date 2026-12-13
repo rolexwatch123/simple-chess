@@ -239,6 +239,49 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "Invalid move"})
         if move not in board.legal_moves:
             return self._json(400, {"error": "Illegal move"})
-        with self状態.lock:
-            pass
+        with self.state.lock:
+            self.state.moves.append(uci)
+            event = self.state.game_state()
+        self.state.push(game_id, event)
+        threading.Timer(0.2, self.state.reply, args=(game_id,)).start()
         return self._json(200, {"ok": True})
+
+    # -- chunked answers -----------------------------------------------
+    def _write_chunk(self, data: bytes) -> None:
+        self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+        self.wfile.flush()
+
+    def _end_chunks(self) -> None:
+        try:
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except OSError:
+            pass
+
+
+class FakeLichess:
+    """Run the fake server on a free port, for the tests."""
+
+    def __init__(self) -> None:
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.state = State()  # type: ignore[attr-defined]
+        self.httpd.daemon_threads = True
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    @property
+    def state(self) -> State:
+        return self.httpd.state  # type: ignore[attr-defined]
+
+    @property
+    def base(self) -> str:
+        host, port = self.httpd.server_address[:2]
+        return f"http://{host}:{port}"
+
+    def __enter__(self) -> "FakeLichess":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.state.stopped = True
+        self.httpd.shutdown()
+        self.httpd.server_close()
