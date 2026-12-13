@@ -54,6 +54,10 @@ The program keeps the token in `~/.config/simple-chess/lichess_token`. Only your
 account can read that file. With **Any player**, the program opens the challenge page in
 your browser, and the game starts when a player joins.
 
+If the connection to the game stops, the program connects to it again and reads the whole
+game from Lichess. The board then shows the true position. If the message does not go
+away, press **Resign** and start a new game.
+
 Lichess forbids engine help in online games. The engine and the cheat are off while an
 online game runs. Press **Abort** before the first move, or **Resign** after it, then
 **New game** to play on this computer again.
@@ -178,15 +182,16 @@ python3 run.py --version
 an artifact. To publish a release, push a tag:
 
 ```bash
-git tag v1.4.1
-git push origin v1.4.1
+git tag v1.4.2
+git push origin v1.4.2
 ```
 
 The workflow then builds the file and attaches it to the GitHub release. The test step
 runs the AppImage with `--check-engines`, checks the Lichess client against a small fake
 server (`packaging/online_check.py`), opens the window under Xvfb, plays a short game,
 turns on the cheat and the explainer, reviews the game, and plays two online games
-against the fake server: one is aborted, the other resigned (`packaging/ui_check.py`).
+against the fake server: one is aborted, the other plays four moves and is resigned
+(`packaging/ui_check.py`).
 It also keeps a picture of the window in the artifact.
 
 The build runs on `ubuntu-22.04`, so the AppImage uses an older glibc and runs on more

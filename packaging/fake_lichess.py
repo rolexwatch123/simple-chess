@@ -19,6 +19,9 @@ GAME_ID = "abcd1234"
 USER_ID = "tester"
 USER_NAME = "Tester"
 
+#: Simple replies of the fake opponent, in this order.
+REPLIES = ("e7e5", "b8c6", "f8c5", "d7d6", "g8f6", "c8e6")
+
 
 class State:
     def __init__(self) -> None:
@@ -84,18 +87,21 @@ class State:
             self.aborted = False
 
     # -- the opponent --------------------------------------------------
-    def reply(self, game_id: str, uci: str) -> None:
-        board = board_from(self.moves)
-        if board is None:
-            return
-        try:
-            move = board.parse_uci(uci)
-        except ValueError:
-            return
-        if move not in board.legal_moves:
-            return
+    def reply(self, game_id: str) -> None:
+        """Play one simple black move, if the game is still running."""
         with self.lock:
-            self.moves.append(uci)
+            if self.resigned or self.aborted or self.stopped:
+                return
+            moves = list(self.moves)
+        board = board_from(moves)
+        if board is None or board.turn != chess.BLACK:
+            return
+        legal = {move.uci(): move for move in board.legal_moves}
+        move = next((legal[uci] for uci in REPLIES if uci in legal), None)
+        if move is None:
+            move = next(iter(board.legal_moves))
+        with self.lock:
+            self.moves.append(move.uci())
             event = self.game_state()
         self.push(game_id, event)
 
@@ -233,51 +239,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "Invalid move"})
         if move not in board.legal_moves:
             return self._json(400, {"error": "Illegal move"})
-        with self.state.lock:
-            self.state.moves.append(uci)
-            event = self.state.game_state()
-            count = len(self.state.moves)
-        self.state.push(game_id, event)
-        if count == 1:
-            threading.Timer(0.4, self.state.reply, args=(game_id, "e7e5")).start()
-        return self._json(200, {"ok": True})
-
-    # -- chunked answers -----------------------------------------------
-    def _write_chunk(self, data: bytes) -> None:
-        self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
-        self.wfile.flush()
-
-    def _end_chunks(self) -> None:
-        try:
-            self.wfile.write(b"0\r\n\r\n")
-            self.wfile.flush()
-        except OSError:
+        with self状態.lock:
             pass
-
-
-class FakeLichess:
-    """Run the fake server on a free port, for the tests."""
-
-    def __init__(self) -> None:
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.httpd.state = State()  # type: ignore[attr-defined]
-        self.httpd.daemon_threads = True
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-
-    @property
-    def state(self) -> State:
-        return self.httpd.state  # type: ignore[attr-defined]
-
-    @property
-    def base(self) -> str:
-        host, port = self.httpd.server_address[:2]
-        return f"http://{host}:{port}"
-
-    def __enter__(self) -> "FakeLichess":
-        self.thread.start()
-        return self
-
-    def __exit__(self, *_exc) -> None:
-        self.state.stopped = True
-        self.httpd.shutdown()
-        self.httpd.server_close()
+        return self._json(200, {"ok": True})
