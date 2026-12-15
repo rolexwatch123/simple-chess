@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import io
 import queue
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
@@ -11,7 +12,7 @@ import chess
 import chess.pgn
 
 from . import __version__, engines, paths
-from .board import BoardView, EvalBar
+from .board import BoardView, EvalBar, draw_piece
 from .engine_service import LEVELS, EngineService, Level
 from .explain import explain_move
 from .online import OnlineMixin
@@ -19,10 +20,13 @@ from .theme import (
     ACCENT,
     ACCENT_DARK,
     CARD_BG,
+    CHEAT_ARROW,
     CHEAT_DEPTH,
     CHEAT_SECONDS,
     EDGE,
     FIELD_BG,
+    GOOD,
+    GOOD_ARROW,
     LIVE_DEPTH,
     LIVE_SECONDS,
     MOVE_MARKS,
@@ -40,6 +44,23 @@ from .theme import (
 )
 
 
+_START_COUNTS = {
+    chess.PAWN: 8,
+    chess.KNIGHT: 2,
+    chess.BISHOP: 2,
+    chess.ROOK: 2,
+    chess.QUEEN: 1,
+}
+_PIECE_VALUES = {
+    chess.PAWN: 1,
+    chess.KNIGHT: 3,
+    chess.BISHOP: 3,
+    chess.ROOK: 5,
+    chess.QUEEN: 9,
+}
+_CAPTURE_ORDER = (chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT, chess.PAWN)
+
+
 class ChessApp(OnlineMixin):
     """Owns the game state and connects the board to the engine."""
 
@@ -49,6 +70,7 @@ class ChessApp(OnlineMixin):
         self.base_family = tkfont.nametofont("TkDefaultFont").actual("family")
 
         self.board = chess.Board()
+        self.start_fen: str | None = None
         self.human_color = chess.WHITE
         self.engine_enabled = True
         self.level: Level = LEVELS[2]
@@ -99,14 +121,15 @@ class ChessApp(OnlineMixin):
         self.root.after(60, self._poll_engine)
         self.root.after(120, self._poll_online)
         self.root.bind("<Control-n>", lambda _event: self.new_game())
+        self.root.bind("<Control-o>", lambda _event: self.load_pgn())
         self.root.bind("<Control-z>", lambda _event: self.undo())
         self.root.bind("<Control-f>", lambda _event: self.flip_board())
         self.root.bind("<Control-r>", lambda _event: self.start_review())
-        self.root.bind("<Left>", lambda _event: self.step(-1))
-        self.root.bind("<Right>", lambda _event: self.step(1))
-        self.root.bind("<Home>", lambda _event: self.go_to_ply(0))
-        self.root.bind("<End>", lambda _event: self.go_to_ply(len(self.board.move_stack)))
-        self.root.bind("<Escape>", lambda _event: self.go_to_ply(len(self.board.move_stack)))
+        self.root.bind("<Left>", self._on_nav_key(lambda: self.step(-1)))
+        self.root.bind("<Right>", self._on_nav_key(lambda: self.step(1)))
+        self.root.bind("<Home>", self._on_nav_key(lambda: self.go_to_ply(0)))
+        self.root.bind("<End>", self._on_nav_key(lambda: self.go_to_ply(len(self.board.move_stack))))
+        self.root.bind("<Escape>", self._on_nav_key(lambda: self.go_to_ply(len(self.board.move_stack))))
 
     # -- construction -------------------------------------------------
     def _build_ui(self) -> None:
@@ -143,9 +166,23 @@ class ChessApp(OnlineMixin):
         self.board_view = BoardView(holder, on_click=self.handle_click, on_drop=self.handle_drop)
         self.board_view.place(x=0, y=0, width=560, height=560)
         self.eval_bar = EvalBar(holder)
-        self.eval_bar.place(x=0, y=0, width=26, height=560)
+        self.eval_bar.place(x=0, y=0, width=30, height=560)
+        self.top_bar, self.top_dot, self.top_name_var, self.top_cap_var, self.top_adv_var = (
+            self._build_player_bar(holder)
+        )
+        self.bottom_bar, self.bottom_dot, self.bottom_name_var, self.bottom_cap_var, self.bottom_adv_var = (
+            self._build_player_bar(holder)
+        )
 
-        panel = tk.Frame(body, bg=CARD_BG, padx=16, pady=14, highlightthickness=0)
+        panel = tk.Frame(
+            body,
+            bg=CARD_BG,
+            padx=16,
+            pady=14,
+            highlightthickness=1,
+            highlightbackground=EDGE,
+            highlightcolor=EDGE,
+        )
         panel.grid(row=0, column=1, sticky="ns", padx=(16, 0))
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(3, weight=1)
@@ -325,7 +362,21 @@ class ChessApp(OnlineMixin):
             row=1, column=1, columnspan=2, sticky="ew", padx=(6, 0), pady=(6, 0)
         )
 
-        ttk.Label(play, text="Moves").grid(row=8, column=0, columnspan=2, sticky="nw", pady=(4, 2))
+        moves_head = ttk.Frame(play)
+        moves_head.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(4, 2))
+        moves_head.columnconfigure(0, weight=1)
+        ttk.Label(moves_head, text="Moves").grid(row=0, column=0, sticky="w")
+        nav = ttk.Frame(moves_head)
+        nav.grid(row=0, column=1, sticky="e")
+        for col, (text, cmd) in enumerate((
+            ("|<", lambda: self.go_to_ply(0)),
+            ("<", lambda: self.step(-1)),
+            (">", lambda: self.step(1)),
+            (">|", self.go_live),
+        )):
+            ttk.Button(nav, text=text, width=3, command=cmd).grid(
+                row=0, column=col, padx=(2 if col else 0, 0)
+            )
         moves_frame = ttk.Frame(play)
         moves_frame.grid(row=9, column=0, columnspan=2, sticky="nsew")
         play.rowconfigure(9, weight=1)
@@ -433,19 +484,80 @@ class ChessApp(OnlineMixin):
         footer.grid(row=row, column=0, sticky="ew", pady=(10, 0))
         footer.columnconfigure(0, weight=1)
         footer.columnconfigure(1, weight=1)
-        ttk.Button(footer, text="Save PGN", command=self.save_pgn).grid(row=0, column=0, sticky="ew")
-        ttk.Button(footer, text="Copy FEN", command=self.copy_fen).grid(
+        ttk.Button(footer, text="Load PGN", command=self.load_pgn).grid(row=0, column=0, sticky="ew")
+        ttk.Button(footer, text="Save PGN", command=self.save_pgn).grid(
             row=0, column=1, sticky="ew", padx=(6, 0)
         )
+        ttk.Button(footer, text="Paste FEN", command=self.paste_fen).grid(
+            row=1, column=0, sticky="ew", pady=(6, 0)
+        )
+        ttk.Button(footer, text="Copy FEN", command=self.copy_fen).grid(
+            row=1, column=1, sticky="ew", padx=(6, 0), pady=(6, 0)
+        )
+
+    def _build_player_bar(self, holder: tk.Frame):
+        bar = tk.Frame(
+            holder,
+            bg=CARD_BG,
+            padx=10,
+            pady=4,
+            highlightthickness=1,
+            highlightbackground=EDGE,
+        )
+        dot = tk.Label(bar, text="\u25cf", bg=CARD_BG, fg=MUTED, font=(self.base_family, 10))
+        dot.pack(side="left")
+        name_var = tk.StringVar(value="")
+        tk.Label(
+            bar,
+            textvariable=name_var,
+            bg=CARD_BG,
+            fg=TEXT,
+            font=(self.base_family, 10, "bold"),
+        ).pack(side="left", padx=(6, 8))
+        cap_var = tk.StringVar(value="")
+        tk.Label(
+            bar,
+            textvariable=cap_var,
+            bg=CARD_BG,
+            fg=MUTED,
+            font=(self.board_view.family if hasattr(self, "board_view") else self.base_family, 12),
+        ).pack(side="left")
+        adv_var = tk.StringVar(value="")
+        tk.Label(
+            bar,
+            textvariable=adv_var,
+            bg=CARD_BG,
+            fg=GOOD,
+            font=(self.base_family, 9, "bold"),
+        ).pack(side="right")
+        bar.place(x=0, y=0, width=560, height=30)
+        return bar, dot, name_var, cap_var, adv_var
 
     def _fit_board(self, event: tk.Event) -> None:
-        """Keep the board square, centred, with the bar on its left."""
-        bar_width, gap = 26, 10
-        size = int(max(220, min(event.width - bar_width - gap, event.height)))
-        x = max(0, (event.width - (size + bar_width + gap)) // 2)
-        y = max(0, (event.height - size) // 2)
-        self.eval_bar.place_configure(x=x, y=y, width=bar_width, height=size)
-        self.board_view.place_configure(x=x + bar_width + gap, y=y, width=size, height=size)
+        """Keep the board square, centred, with eval bar and player bars."""
+        bar_width, gap = 30, 10
+        player_h, player_gap = 30, 8
+        avail_h = event.height - 2 * (player_h + player_gap)
+        size = int(max(220, min(event.width - bar_width - gap, avail_h)))
+        total_w = size + bar_width + gap
+        total_h = size + 2 * (player_h + player_gap)
+        x = max(0, (event.width - total_w) // 2)
+        y = max(0, (event.height - total_h) // 2)
+        self.top_bar.place_configure(x=x, y=y, width=total_w, height=player_h)
+        board_y = y + player_h + player_gap
+        self.eval_bar.place_configure(x=x, y=board_y, width=bar_width, height=size)
+        self.board_view.place_configure(x=x + bar_width + gap, y=board_y, width=size, height=size)
+        self.bottom_bar.place_configure(
+            x=x, y=board_y + size + player_gap, width=total_w, height=player_h
+        )
+
+    @staticmethod
+    def _on_nav_key(callback):
+        def handler(event: tk.Event) -> None:
+            if isinstance(event.widget, (tk.Entry, ttk.Entry, tk.Text)):
+                return
+            callback()
+        return handler
 
     def _choose_default_engine(self) -> None:
         if not self.specs:
@@ -513,6 +625,7 @@ class ChessApp(OnlineMixin):
         self.pending_token = None
         self.engine_thinking = False
         self.board = chess.Board()
+        self.start_fen = None
         self.selected = None
         self.targets = set()
         self.last_move = None
@@ -557,13 +670,21 @@ class ChessApp(OnlineMixin):
         self.targets = set()
         self.last_move = self.board.peek() if self.board.move_stack else None
         self.view_ply = None
+        self.score_cp = None
+        self.score_mate = None
+        self.score_line = ""
+        self.score_depth = None
+        self.score_nodes = None
         self.cheat_best = None
         self.research_best = None
         for ply in list(self.review_moves):
             if ply >= len(self.board.move_stack):
                 del self.review_moves[ply]
         self._refresh()
-        self._request_live_eval()
+        if self.engine_enabled and self.board.turn != self.human_color and not self.board.is_game_over():
+            self._maybe_engine_move()
+        else:
+            self._request_live_eval()
 
     def _human_to_move(self) -> bool:
         if self._online_running():
@@ -668,37 +789,63 @@ class ChessApp(OnlineMixin):
         dialog.transient(self.root)
         dialog.resizable(False, False)
         chosen: list[int | None] = [None]
+        turn = self.board.turn
         tk.Label(
-            dialog, text="Choose a piece", bg=CARD_BG, fg=TEXT, font=(self.base_family, 11, "bold")
-        ).pack(padx=20, pady=(16, 6))
+            dialog, text="Choose promotion piece", bg=CARD_BG, fg=TEXT, font=(self.base_family, 11, "bold")
+        ).pack(padx=20, pady=(16, 8))
         row = tk.Frame(dialog, bg=CARD_BG)
-        row.pack(padx=20, pady=(0, 18))
-        font = tkfont.Font(dialog, family=self.board_view.family, size=26)
-        for piece, name in (
-            (chess.QUEEN, "Queen"),
-            (chess.ROOK, "Rook"),
-            (chess.BISHOP, "Bishop"),
-            (chess.KNIGHT, "Knight"),
+        row.pack(padx=18, pady=(0, 14))
+
+        def pick(value: int) -> None:
+            chosen[0] = value
+            dialog.destroy()
+
+        for piece, name, key in (
+            (chess.QUEEN, "Queen", "q"),
+            (chess.ROOK, "Rook", "r"),
+            (chess.BISHOP, "Bishop", "b"),
+            (chess.KNIGHT, "Knight", "n"),
         ):
-            button = tk.Button(
-                row,
-                text=PIECE_GLYPHS[piece],
-                font=font,
-                width=3,
+            cell = tk.Frame(row, bg=CARD_BG)
+            cell.pack(side="left", padx=4)
+            canvas = tk.Canvas(
+                cell,
+                width=62,
+                height=62,
                 bg=FIELD_BG,
-                fg=TEXT,
-                activebackground=ACCENT_DARK,
-                activeforeground="#ffffff",
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                command=lambda value=piece: (chosen.__setitem__(0, value), dialog.destroy()),
+                highlightthickness=1,
+                highlightbackground=EDGE,
+                cursor="hand2",
             )
-            button.pack(side="left", padx=3)
-            button.bind("<Enter>", lambda _event, b=button: b.configure(bg="#3f4b58"))
-            button.bind("<Leave>", lambda _event, b=button: b.configure(bg=FIELD_BG))
-            button.configure(takefocus=True)
+            canvas.pack()
+            draw_piece(canvas, 31, 31, 56, piece, turn)
+            lbl = tk.Label(cell, text=name, bg=CARD_BG, fg=MUTED, font=(self.base_family, 9))
+            lbl.pack(pady=(4, 0))
+            for widget in (canvas, lbl):
+                widget.bind("<Button-1>", lambda _e, v=piece: pick(v))
+                widget.bind(
+                    "<Enter>",
+                    lambda _e, c=canvas, l=lbl: (
+                        c.configure(bg="#2d3745", highlightbackground=ACCENT),
+                        l.configure(fg=TEXT),
+                    ),
+                )
+                widget.bind(
+                    "<Leave>",
+                    lambda _e, c=canvas, l=lbl: (
+                        c.configure(bg=FIELD_BG, highlightbackground=EDGE),
+                        l.configure(fg=MUTED),
+                    ),
+                )
+            dialog.bind(key, lambda _e, v=piece: pick(v))
+            dialog.bind(key.upper(), lambda _e, v=piece: pick(v))
+
+        dialog.bind("<Escape>", lambda _e: dialog.destroy())
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.update_idletasks()
+        rx = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - dialog.winfo_width()) // 2)
+        ry = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - dialog.winfo_height()) // 2)
+        dialog.geometry(f"+{rx}+{ry}")
         dialog.grab_set()
         dialog.focus_set()
         self.root.wait_window(dialog)
@@ -722,6 +869,7 @@ class ChessApp(OnlineMixin):
                 self.connected_name = name
                 self.detail_var.set(name)
                 self._refresh_engine_bar()
+                self._request_live_eval()
             return
         if kind == "error":
             _, title, message = event
@@ -839,26 +987,34 @@ class ChessApp(OnlineMixin):
 
     def _update_cheat(self) -> None:
         """Draw the arrow and fill the reason text, or clear both."""
+        arrow_color = CHEAT_ARROW
         move = self.cheat_best if self.cheat_var.get() else None
         if move is None and self.research_var.get():
             move = self.research_best
-        if self.view_ply is not None or self.board.is_game_over():
+        review_arrow = False
+        if self.view_ply is not None:
+            move = self._best_move(self.view_ply) if self.review is not None else None
+            if move is not None:
+                arrow_color = GOOD_ARROW
+                review_arrow = True
+        elif self.board.is_game_over():
             move = None
+        board = self._shown_board()
         san = ""
         if move is not None:
             try:
-                san = self.board.san(move)
+                san = board.san(move)
             except ValueError:
                 move = None
-        self.board_view.set_best_move(move)
-        if move is None:
+        self.board_view.set_best_move(move, color=arrow_color)
+        if move is None or review_arrow:
             self.best_move_var.set("")
             self.explain_text_var.set("")
             return
         self.best_move_var.set(f"Best move: {san}")
         if self.cheat_var.get() and self.explain_var.get():
             self.explain_text_var.set(
-                explain_move(self.board, move, self.score_cp, self.score_mate)
+                explain_move(board, move, self.score_cp, self.score_mate)
             )
         else:
             self.explain_text_var.set("")
@@ -880,8 +1036,8 @@ class ChessApp(OnlineMixin):
             self.detail_var.set("Play at least two moves before you review the game.")
             return
 
-        positions = [chess.Board()]
-        board = chess.Board()
+        board = chess.Board(self.start_fen) if self.start_fen else chess.Board()
+        positions = [board.copy(stack=False)]
         for move in self.board.move_stack:
             board.push(move)
             positions.append(board.copy(stack=False))
@@ -1048,16 +1204,26 @@ class ChessApp(OnlineMixin):
                 prefix = f"{index // 2 + 1}... "
             tags = [f"ply_{index + 1}", f"mark_{info['label']}"]
             text.insert("end", f"{prefix}{san}", tags)
+            extra = f" ({info['loss'] / 100:.2f} pawns"
+            best = info.get("best")
+            if best is not None and index < len(self.review_positions):
+                try:
+                    best_san = self.review_positions[index].san(best)
+                    if best_san != san:
+                        extra += f" \u00b7 best {best_san}"
+                except ValueError:
+                    pass
+            extra += ")\n"
             text.insert(
                 "end",
-                f"  {info['label'].lower()} ({info['loss'] / 100:.2f} pawns)\n",
+                f"  {info['label'].lower()}{extra}",
                 ("muted",),
             )
         text.tag_configure("muted", foreground=MUTED)
         text.configure(state="disabled")
 
     def _san_of(self, index: int) -> str:
-        replay = chess.Board()
+        replay = chess.Board(self.start_fen) if self.start_fen else chess.Board()
         for position, move in enumerate(self.board.move_stack[: index + 1]):
             try:
                 san = replay.san(move)
@@ -1107,7 +1273,7 @@ class ChessApp(OnlineMixin):
     def _shown_board(self) -> chess.Board:
         if self.view_ply is None:
             return self.board
-        board = chess.Board()
+        board = chess.Board(self.start_fen) if self.start_fen else chess.Board()
         for move in self.board.move_stack[: self.view_ply]:
             board.push(move)
         return board
@@ -1164,6 +1330,8 @@ class ChessApp(OnlineMixin):
             checked_king,
             animate if self.view_ply is None else None,
         )
+        self.eval_bar.set_flipped(self.board_view.flipped)
+        self._update_player_bars(board)
         self._update_moves()
         self._update_status()
         score = self._shown_score()
@@ -1207,6 +1375,7 @@ class ChessApp(OnlineMixin):
     def _update_status(self) -> None:
         if self.view_ply is not None:
             total = len(self.board.move_stack)
+            hint = "Use arrow keys to step. Press Esc for the live game."
             if self.view_ply == 0:
                 self.status_var.set("Start position")
             else:
@@ -1215,8 +1384,16 @@ class ChessApp(OnlineMixin):
                 text = f"Move {self.view_ply} of {total}: {san}"
                 if info is not None:
                     text += f"  ({info['label']})"
+                    best = info.get("best")
+                    if best is not None and self.view_ply - 1 < len(self.review_positions):
+                        try:
+                            best_san = self.review_positions[self.view_ply - 1].san(best)
+                            if best_san != san:
+                                hint = f"Best was {best_san} ({info['loss'] / 100:.2f} pawns lost)."
+                        except ValueError:
+                            pass
                 self.status_var.set(text)
-            self.detail_var.set("Use the arrow keys to step. Press Esc for the live game.")
+            self.detail_var.set(hint)
             return
 
         if self.online_game is not None and not self.online_game.get("running"):
@@ -1256,9 +1433,67 @@ class ChessApp(OnlineMixin):
             if board.is_check():
                 self.status_var.set(self.status_var.get() + " Check!")
 
+    def _update_player_bars(self, board: chess.Board) -> None:
+        if not hasattr(self, "top_bar"):
+            return
+        engine_name = self.connected_name or (self.spec.label.strip() if self.spec else "Engine")
+        if self.online_game is not None:
+            white_name = self.online_game.get("white_name") or "White"
+            black_name = self.online_game.get("black_name") or "Black"
+        elif self.engine_enabled:
+            white_name = "You (White)" if self.human_color == chess.WHITE else f"{engine_name} (White)"
+            black_name = "You (Black)" if self.human_color == chess.BLACK else f"{engine_name} (Black)"
+        else:
+            white_name = "White"
+            black_name = "Black"
+
+        # Compute material and captured pieces for each side.
+        counts = {chess.WHITE: {}, chess.BLACK: {}}
+        mat = {chess.WHITE: 0, chess.BLACK: 0}
+        for piece in board.piece_map().values():
+            if piece.piece_type == chess.KING:
+                continue
+            counts[piece.color][piece.piece_type] = counts[piece.color].get(piece.piece_type, 0) + 1
+            mat[piece.color] += _PIECE_VALUES.get(piece.piece_type, 0)
+
+        cap_by_white = "".join(
+            PIECE_GLYPHS[p] * max(0, _START_COUNTS[p] - counts[chess.BLACK].get(p, 0))
+            for p in _CAPTURE_ORDER
+        )
+        cap_by_black = "".join(
+            PIECE_GLYPHS[p] * max(0, _START_COUNTS[p] - counts[chess.WHITE].get(p, 0))
+            for p in _CAPTURE_ORDER
+        )
+        diff = mat[chess.WHITE] - mat[chess.BLACK]
+        white_adv = f"+{diff}" if diff > 0 else ""
+        black_adv = f"+{-diff}" if diff < 0 else ""
+
+        game_over = board.is_game_over() or (
+            self.online_game is not None and not self.online_game.get("running")
+        )
+        white_turn = (not game_over) and board.turn == chess.WHITE
+        black_turn = (not game_over) and board.turn == chess.BLACK
+
+        if self.board_view.flipped:
+            top = (white_name, cap_by_white, white_adv, white_turn)
+            bot = (black_name, cap_by_black, black_adv, black_turn)
+        else:
+            top = (black_name, cap_by_black, black_adv, black_turn)
+            bot = (white_name, cap_by_white, white_adv, white_turn)
+
+        self.top_name_var.set(top[0])
+        self.top_cap_var.set(top[1])
+        self.top_adv_var.set(top[2])
+        self.top_dot.configure(fg=GOOD if top[3] else MUTED)
+
+        self.bottom_name_var.set(bot[0])
+        self.bottom_cap_var.set(bot[1])
+        self.bottom_adv_var.set(bot[2])
+        self.bottom_dot.configure(fg=GOOD if bot[3] else MUTED)
+
     def _update_moves(self) -> None:
         text = self.moves_text
-        replay = chess.Board()
+        replay = chess.Board(self.start_fen) if self.start_fen else chess.Board()
         moves: list[tuple[int, int, str]] = []
         for index, move in enumerate(self.board.move_stack):
             mover = replay.turn
@@ -1272,16 +1507,34 @@ class ChessApp(OnlineMixin):
         text.configure(state="normal")
         text.delete("1.0", "end")
         text.insert("end", "Start position\n", ("start", "ply_0"))
-        for index in range(0, len(moves), 2):
-            number = index // 2 + 1
-            text.insert("end", f"{number:>3}. ", ("num",))
-            self._insert_move(text, moves[index])
-            text.insert("end", "   ")
-            if index + 1 < len(moves):
-                self._insert_move(text, moves[index + 1])
+        if replay.turn == chess.BLACK and not moves and self.start_fen:
+            text.insert("end", "Black to move from FEN\n", ("start",))
+        offset = 1 if (self.start_fen and chess.Board(self.start_fen).turn == chess.BLACK) else 0
+        idx = 0
+        if offset and moves:
+            number = 1
+            text.insert("end", f"{number:>3}. {'...':<10}", ("num",))
+            self._insert_move(text, moves[0])
             text.insert("end", "\n")
+            idx = 1
+        while idx < len(moves):
+            number = (idx + offset) // 2 + 1
+            text.insert("end", f"{number:>3}. ", ("num",))
+            self._insert_move(text, moves[idx])
+            text.insert("end", "   ")
+            if idx + 1 < len(moves):
+                self._insert_move(text, moves[idx + 1])
+            text.insert("end", "\n")
+            idx += 2
         text.configure(state="disabled")
-        text.see("end")
+        if self.view_ply is not None:
+            ranges = text.tag_ranges("current")
+            if ranges:
+                text.see(ranges[0])
+            elif self.view_ply == 0:
+                text.see("1.0")
+        else:
+            text.see("end")
 
     def _insert_move(self, text: tk.Text, item: tuple[int, int, str]) -> None:
         index, _mover, san = item
@@ -1297,8 +1550,160 @@ class ChessApp(OnlineMixin):
             text.insert("end", f"{mark:<3}", (f"mark_{info['label']}",))
 
     # -- files and clipboard -------------------------------------------
+    def load_pgn(self) -> None:
+        if self._online_running():
+            messagebox.showinfo(
+                "Online game",
+                "Finish the Lichess game before loading a PGN.",
+                parent=self.root,
+            )
+            return
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Open PGN game",
+            filetypes=[("PGN files", "*.pgn"), ("All files", "*")],
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                content = handle.read()
+        except OSError as exc:
+            messagebox.showerror("Could not open PGN", str(exc), parent=self.root)
+            return
+        game = chess.pgn.read_game(io.StringIO(content))
+        if game is None:
+            messagebox.showerror("Invalid PGN", "No chess game was found in that file.", parent=self.root)
+            return
+        start_board = game.board()
+        fen = start_board.fen()
+        self.online_game = None
+        self.token += 1
+        self.pending_token = None
+        self.engine_thinking = False
+        self.start_fen = None if fen == chess.STARTING_FEN else fen
+        self.board = start_board
+        for move in game.mainline_moves():
+            self.board.push(move)
+        self.selected = None
+        self.targets = set()
+        self.last_move = self.board.peek() if self.board.move_stack else None
+        self.view_ply = None
+        self.score_cp = None
+        self.score_mate = None
+        self.score_line = ""
+        self.score_depth = None
+        self.score_nodes = None
+        self.cheat_best = None
+        self.research_best = None
+        self._reset_review()
+        self._refresh()
+        self.detail_var.set(f"Loaded {path}")
+        self._request_live_eval()
+
+    def paste_fen(self) -> None:
+        if self._online_running():
+            messagebox.showinfo(
+                "Online game",
+                "Finish the Lichess game before loading a FEN.",
+                parent=self.root,
+            )
+            return
+        initial = ""
+        try:
+            clip = self.root.clipboard_get()
+            if isinstance(clip, str) and len(clip.strip()) <= 120:
+                initial = clip.strip()
+        except tk.TclError:
+            pass
+
+        dialog = tk.Toplevel(self.root, bg=CARD_BG)
+        dialog.title("Load FEN position")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        tk.Label(
+            dialog, text="Enter or paste a FEN string", bg=CARD_BG, fg=TEXT, font=(self.base_family, 10, "bold")
+        ).pack(anchor="w", padx=16, pady=(14, 6))
+        fen_var = tk.StringVar(value=initial)
+        entry = tk.Entry(
+            dialog,
+            textvariable=fen_var,
+            width=54,
+            bg=FIELD_BG,
+            fg=TEXT,
+            insertbackground=TEXT,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=EDGE,
+            highlightcolor=ACCENT,
+        )
+        entry.pack(padx=16, pady=(0, 10), ipady=5)
+        entry.select_range(0, "end")
+        err_var = tk.StringVar(value="")
+        tk.Label(dialog, textvariable=err_var, bg=CARD_BG, fg="#ef7b7b", font=(self.base_family, 9)).pack(
+            anchor="w", padx=16
+        )
+        result_board: list[chess.Board | None] = [None]
+
+        def apply_fen(_event=None) -> None:
+            raw = fen_var.get().strip()
+            if not raw:
+                err_var.set("Paste a FEN string first.")
+                return
+            try:
+                candidate = chess.Board(raw)
+            except ValueError as exc:
+                err_var.set(f"Invalid FEN: {exc}")
+                return
+            result_board[0] = candidate
+            dialog.destroy()
+
+        btns = ttk.Frame(dialog)
+        btns.pack(fill="x", padx=16, pady=(6, 14))
+        ttk.Button(btns, text="Cancel", command=dialog.destroy).pack(side="right")
+        ttk.Button(btns, text="Load", style="Accent.TButton", command=apply_fen).pack(
+            side="right", padx=(0, 6)
+        )
+        dialog.bind("<Return>", apply_fen)
+        dialog.bind("<Escape>", lambda _e: dialog.destroy())
+        dialog.update_idletasks()
+        rx = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - dialog.winfo_width()) // 2)
+        ry = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - dialog.winfo_height()) // 2)
+        dialog.geometry(f"+{rx}+{ry}")
+        dialog.grab_set()
+        entry.focus_set()
+        self.root.wait_window(dialog)
+
+        loaded = result_board[0]
+        if loaded is None:
+            return
+        self.online_game = None
+        self.token += 1
+        self.pending_token = None
+        self.engine_thinking = False
+        fen = loaded.fen()
+        self.start_fen = None if fen == chess.STARTING_FEN else fen
+        self.board = loaded
+        self.selected = None
+        self.targets = set()
+        self.last_move = None
+        self.view_ply = None
+        self.score_cp = None
+        self.score_mate = None
+        self.score_line = ""
+        self.score_depth = None
+        self.score_nodes = None
+        self.cheat_best = None
+        self.research_best = None
+        self._reset_review()
+        self._refresh()
+        self.detail_var.set("FEN position loaded.")
+        self._maybe_engine_move()
+
     def save_pgn(self) -> None:
         game = chess.pgn.Game()
+        if self.start_fen:
+            game.setup(chess.Board(self.start_fen))
         engine_name = self.connected_name or (self.spec.label.strip() if self.spec else "Engine")
         if self.online_game is not None:
             game.headers["Event"] = "Lichess game"
@@ -1318,7 +1723,8 @@ class ChessApp(OnlineMixin):
         else:
             game.headers["White"] = "Player 1"
             game.headers["Black"] = "Player 2"
-        game.headers["Result"] = self.board.result()
+        online_result = self.online_game.get("result_code") if self.online_game is not None else None
+        game.headers["Result"] = online_result or self.board.result()
         node = game
         for move in self.board.move_stack:
             node = node.add_variation(move)

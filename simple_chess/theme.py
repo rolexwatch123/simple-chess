@@ -9,29 +9,38 @@ from tkinter import font as tkfont, ttk
 import chess
 
 # ---------------------------------------------------------------- colours ---
-WINDOW_BG = "#1b2027"
-CARD_BG = "#232a33"
-FIELD_BG = "#171c22"
-EDGE = "#333d48"
-TEXT = "#e9eef4"
-MUTED = "#93a1b0"
+WINDOW_BG = "#161b22"
+CARD_BG = "#1f2630"
+FIELD_BG = "#141920"
+EDGE = "#303a47"
+TEXT = "#eef2f7"
+MUTED = "#92a0b0"
 ACCENT = "#6cb2f2"
-ACCENT_DARK = "#35618c"
+ACCENT_DARK = "#2f5f8f"
 CHEAT_ARROW = "#4aa3ff"
+GOOD_ARROW = "#5ec97c"
 GOOD = "#7bcf8b"
 WARN = "#f0c64e"
 ORANGE = "#f09a4e"
 BAD = "#ef7b7b"
 
-LIGHT_SQUARE = "#eef0d5"
-DARK_SQUARE = "#7fa650"
-BOARD_EDGE = "#2b3238"
-LAST_MOVE = "#f7f26a"
-SELECTED = "#f7e04c"
-LEGAL_DOT = "#36461f"
+LIGHT_SQUARE = "#eeeed2"
+DARK_SQUARE = "#769656"
+BOARD_EDGE = "#262d36"
+LAST_MOVE = "#f5f582"
+LAST_MOVE_LIGHT = "#f5f582"
+LAST_MOVE_DARK = "#baca2b"
+SELECTED = "#f6e56c"
+SELECTED_LIGHT = "#f6e56c"
+SELECTED_DARK = "#c7ba2c"
+LEGAL_DOT = "#4a5c32"
+LEGAL_DOT_LIGHT = "#c6c8ad"
+LEGAL_DOT_DARK = "#5c7a3e"
 CHECK_MARK = "#e05a5a"
-COORD_ON_LIGHT = "#7d8f5c"
-COORD_ON_DARK = "#eef0d5"
+CHECK_LIGHT = "#f28478"
+CHECK_DARK = "#c94c42"
+COORD_ON_LIGHT = "#769656"
+COORD_ON_DARK = "#eeeed2"
 
 # ------------------------------------------------------------- behaviour ---
 PIECE_SECONDS = 0.14        # time for a piece to slide to its new square
@@ -81,18 +90,27 @@ def _piece_font_family(widget: tk.Misc) -> str:
     return tkfont.nametofont("TkDefaultFont").actual("family")
 
 
-def _score_text(centipawns: int | None, mate: int | None) -> str:
+def _score_text(centipawns: int | None, mate: int | None, compact: bool = False) -> str:
     if mate is not None:
-        return f"mate in {abs(mate)}" if mate > 0 else f"mate in -{abs(mate)}"
+        prefix = "+" if mate > 0 else "-"
+        return f"{prefix}M{abs(mate)}" if compact else (
+            f"Mate in {abs(mate)}" if mate > 0 else f"-Mate in {abs(mate)}"
+        )
     if centipawns is None:
         return ""
+    if compact:
+        val = centipawns / 100.0
+        if abs(val) >= 10:
+            return f"{val:+.0f}"
+        return f"{val:+.1f}"
     return f"{centipawns / 100:+.2f}"
 
 
 def _score_value(centipawns: int | None, mate: int | None) -> float:
-    """Turn a score into pawns, with checkmate on a short scale."""
+    """Turn a score into centipawns, with checkmate ordered by distance."""
     if mate is not None:
-        return MATE_CP if mate > 0 else -MATE_CP
+        sign = 1.0 if mate > 0 else -1.0
+        return sign * max(MATE_CP - 200.0, MATE_CP - (abs(mate) - 1) * 15.0)
     if centipawns is None:
         return 0.0
     return float(max(-MATE_CP, min(MATE_CP, centipawns)))
@@ -147,7 +165,7 @@ def _theme(root: tk.Tk) -> None:
         lightcolor=CARD_BG,
         darkcolor=CARD_BG,
         troughcolor=FIELD_BG,
-        focuscolor=ACCENT,
+        focuscolor=CARD_BG,
         selectbackground=ACCENT_DARK,
         selectforeground="#ffffff",
     )
@@ -157,11 +175,12 @@ def _theme(root: tk.Tk) -> None:
     style.configure("TLabel", background=CARD_BG, foreground=TEXT)
     style.configure("Muted.TLabel", foreground=MUTED)
     style.configure("Small.TLabel", foreground=MUTED, font=("TkDefaultFont", 9))
-    style.configure("TButton", background="#333d48", foreground=TEXT, borderwidth=0, padding=(8, 6))
+    style.configure("TSeparator", background=EDGE)
+    style.configure("TButton", background="#2d3644", foreground=TEXT, borderwidth=0, padding=(8, 6))
     style.map(
         "TButton",
-        background=[("disabled", "#2a323b"), ("pressed", ACCENT_DARK), ("active", "#3f4b58")],
-        foreground=[("disabled", "#6c7987")],
+        background=[("disabled", "#252c36"), ("pressed", ACCENT_DARK), ("active", "#3b4657")],
+        foreground=[("disabled", "#677585")],
     )
     style.configure(
         "Accent.TButton",
@@ -172,8 +191,8 @@ def _theme(root: tk.Tk) -> None:
     )
     style.map(
         "Accent.TButton",
-        background=[("disabled", "#2a3b4c"), ("pressed", "#2a4f72"), ("active", "#4277a8")],
-        foreground=[("disabled", "#6c7987")],
+        background=[("disabled", "#243444"), ("pressed", "#24496d"), ("active", "#3c74aa")],
+        foreground=[("disabled", "#677585")],
     )
     style.configure("TCombobox", padding=(6, 4), arrowcolor=MUTED)
     style.map(
@@ -183,12 +202,19 @@ def _theme(root: tk.Tk) -> None:
         background=[("readonly", FIELD_BG), ("active", EDGE)],
     )
     style.configure("TNotebook", background=CARD_BG, borderwidth=0, tabmargins=(0, 4, 0, 0))
-    style.configure("TNotebook.Tab", background="#2a323b", foreground=MUTED, padding=(14, 7))
+    style.configure("TNotebook.Tab", background="#262e39", foreground=MUTED, padding=(14, 7))
     style.map(
         "TNotebook.Tab",
-        background=[("selected", "#39434f")],
-        foreground=[("selected", TEXT)],
+        background=[("selected", "#344050"), ("active", "#2d3745")],
+        foreground=[("selected", TEXT), ("active", TEXT)],
     )
     style.configure("TProgressbar", background=ACCENT, troughcolor=FIELD_BG, borderwidth=0)
-    style.configure("Vertical.TScrollbar", background="#3a4552", troughcolor=CARD_BG, arrowcolor=MUTED)
+    style.configure("Vertical.TScrollbar", background="#364150", troughcolor=CARD_BG, arrowcolor=MUTED)
     style.configure("TCheckbutton", background=CARD_BG, foreground=TEXT)
+    style.map(
+        "TCheckbutton",
+        background=[("active", CARD_BG)],
+        foreground=[("disabled", "#677585")],
+        indicatorbackground=[("selected", ACCENT_DARK), ("!selected", FIELD_BG)],
+        indicatorforeground=[("selected", "#ffffff")],
+    )

@@ -31,20 +31,45 @@ class SearchTimeout(Exception):
     """Raised when the time for a move is used up."""
 
 
-def _square_bonus(square: chess.Square) -> int:
-    """Small bonus for the middle of the board."""
-    file_distance = abs(chess.square_file(square) - 3.5)
-    rank_distance = abs(chess.square_rank(square) - 3.5)
-    return int(12 - 3 * (file_distance + rank_distance))
+def _square_bonus(piece_type: int, color: bool, square: chess.Square, endgame: bool) -> int:
+    """Positional bonus in centipawns from the piece's own perspective."""
+    file = chess.square_file(square)
+    rank = chess.square_rank(square)
+    rel_rank = rank if color == chess.WHITE else 7 - rank
+    file_dist = abs(file - 3.5)
+    rank_dist = abs(rank - 3.5)
+    center = int(12 - 3 * (file_dist + rank_dist))
+
+    if piece_type == chess.PAWN:
+        advance = (0, 0, 4, 10, 18, 28, 45, 0)[rel_rank]
+        center_file = int(6 - 2 * file_dist)
+        return advance + center_file
+    if piece_type in (chess.KNIGHT, chess.BISHOP):
+        dev = -10 if rel_rank == 0 else 6
+        return center + dev
+    if piece_type == chess.ROOK:
+        return 16 if rel_rank == 6 else (4 if rel_rank == 0 and file in (2, 3, 4, 5) else 0)
+    if piece_type == chess.QUEEN:
+        return center // 2 if not endgame else center
+    if piece_type == chess.KING:
+        if endgame:
+            return center
+        # Prefer castled corners and back rank in the middlegame.
+        corner = 14 if file in (0, 1, 6, 7) else -8
+        back = 12 if rel_rank == 0 else -12 * min(rel_rank, 3)
+        return corner + back
+    return 0
 
 
 def evaluate(board: chess.Board) -> int:
-    """Material plus a little centralisation, from White's point of view."""
+    """Material plus piece-square positional balance, from White's point of view."""
+    pieces = board.piece_map()
+    endgame = not any(p.piece_type == chess.QUEEN for p in pieces.values())
     score = 0
-    for square, piece in board.piece_map().items():
-        value = PIECE_VALUES[piece.piece_type]
-        if piece.piece_type != chess.KING:
-            value += _square_bonus(square)
+    for square, piece in pieces.items():
+        value = PIECE_VALUES[piece.piece_type] + _square_bonus(
+            piece.piece_type, piece.color, square, endgame
+        )
         score += value if piece.color == chess.WHITE else -value
     return score
 
@@ -64,6 +89,8 @@ def _move_priority(board: chess.Board, move: chess.Move) -> int:
         priority += 10_000 + victim_value * 10 - attacker_value
     if move.promotion:
         priority += 20_000
+    if board.gives_check(move):
+        priority += 500
     return priority
 
 
@@ -99,7 +126,12 @@ def _search(board: chess.Board, depth: int, alpha: int, beta: int, deadline: flo
         raise SearchTimeout
     if board.is_checkmate():
         return -MATE + ply
-    if board.is_stalemate() or board.is_insufficient_material():
+    if (
+        board.is_stalemate()
+        or board.is_insufficient_material()
+        or board.is_repetition(2)
+        or board.is_fifty_moves()
+    ):
         return 0
     if depth <= 0:
         return _quiescence(board, alpha, beta, deadline)

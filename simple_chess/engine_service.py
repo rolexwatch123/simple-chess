@@ -60,6 +60,7 @@ class EngineService:
     def __init__(self, events: "queue.Queue[tuple]") -> None:
         self.events = events
         self._commands: "queue.Queue[tuple]" = queue.Queue()
+        self._latest_eval_token = 0
         self._thread = threading.Thread(target=self._run, name="chess-engine", daemon=True)
         self._thread.start()
 
@@ -79,6 +80,7 @@ class EngineService:
         skill: int = 20,
     ) -> None:
         """Look at one position and report the score.  Never asks for a move."""
+        self._latest_eval_token = token
         self._commands.put(
             ("evaluate", board.copy(stack=False), token, float(seconds), int(depth), int(skill))
         )
@@ -129,6 +131,8 @@ class EngineService:
 
             if kind == "evaluate":
                 _, board, token, seconds, depth, skill = command
+                if token < self._latest_eval_token:
+                    continue
                 if engine is None:
                     self.events.put(("eval", token, None, None, ""))
                     continue
@@ -184,6 +188,7 @@ class EngineService:
             pv = final.get("pv") or []
             if pv:
                 move = pv[0]
+            self._report(token, final, board)
         return move
 
     @staticmethod

@@ -128,9 +128,14 @@ def explain_move(
 
     score = ""
     if mate is not None:
-        score = f"The engine sees mate in {abs(mate)}."
+        side = "White" if mate > 0 else "Black"
+        score = f"The engine sees mate in {abs(mate)} for {side}."
     elif centipawns is not None:
-        side = "White" if board.turn == chess.WHITE else "Black"
-        score = f"The engine scores {centipawns / 100:+.2f} for {side}."
+        if abs(centipawns) < 25:
+            score = f"The position is about equal ({centipawns / 100:+.2f})."
+        elif centipawns > 0:
+            score = f"The engine scores {centipawns / 100:+.2f} for White."
+        else:
+            score = f"The engine scores {abs(centipawns) / 100:+.2f} for Black."
 
     return f"{body}. {score}".strip()

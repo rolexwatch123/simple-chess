@@ -431,6 +431,7 @@ class OnlineMixin:
         if status in lichess.FINAL_STATUS:
             game["running"] = False
             game["result"] = self._online_result(status, state.get("winner"))
+            game["result_code"] = self._online_result_code(status, state.get("winner"))
             self.online_stop.set()
             self._set_online_controls(False)
             self._refresh()
@@ -504,6 +505,16 @@ class OnlineMixin:
             return
         self._online_sync(list(game.get("moves") or []))
 
+    @staticmethod
+    def _online_result_code(status: str, winner: str | None) -> str:
+        if winner == "white":
+            return "1-0"
+        if winner == "black":
+            return "0-1"
+        if status in ("stalemate", "draw"):
+            return "1/2-1/2"
+        return "*"
+
     def _online_result(self, status: str, winner: str | None) -> str:
         heads = {
             "aborted": "The game was aborted.",
@@ -533,8 +544,11 @@ class OnlineMixin:
             row=0, column=0, columnspan=2, sticky="w"
         )
         self.online_token_var = tk.StringVar(value=self.saved_token)
+        token_box = ttk.Frame(online)
+        token_box.grid(row=2, column=0, sticky="ew")
+        token_box.columnconfigure(0, weight=1)
         self.token_entry = tk.Entry(
-            online,
+            token_box,
             textvariable=self.online_token_var,
             show="\u2022",
             width=10,
@@ -546,7 +560,12 @@ class OnlineMixin:
             highlightbackground=EDGE,
             highlightcolor=ACCENT,
         )
-        self.token_entry.grid(row=2, column=0, sticky="ew", ipady=3)
+        self.token_entry.grid(row=0, column=0, sticky="ew", ipady=4)
+        self._token_visible = False
+        self.token_toggle_button = ttk.Button(
+            token_box, text="Show", width=5, command=self._toggle_token_visibility
+        )
+        self.token_toggle_button.grid(row=0, column=1, padx=(4, 0))
         ttk.Button(online, text="Get a token", command=self.open_token_page).grid(
             row=2, column=1, padx=(6, 0)
         )
@@ -665,3 +684,8 @@ class OnlineMixin:
         ttk.Button(
             online, text="Open Chess.com in the browser", command=self.open_chesscom
         ).grid(row=15, column=0, columnspan=2, sticky="ew")
+
+    def _toggle_token_visibility(self) -> None:
+        self._token_visible = not self._token_visible
+        self.token_entry.configure(show="" if self._token_visible else "\u2022")
+        self.token_toggle_button.configure(text="Hide" if self._token_visible else "Show")
